@@ -1,4 +1,5 @@
 """OCR observation collapsing and 9:16 platform safe-zone geometry."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field

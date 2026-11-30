@@ -7,7 +7,8 @@ import tempfile
 import time
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from shorts_intelligence.media.extract import extract_audio_wav
 from shorts_intelligence.telemetry.asr import transcribe_audio
