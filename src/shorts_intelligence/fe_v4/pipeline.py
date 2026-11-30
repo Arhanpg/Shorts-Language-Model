@@ -231,8 +231,8 @@ def extract_v4(
         config: dict,
         function: Callable[[], dict[str, Any]],
     ) -> dict[str, Any]:
-        key, _ = ledger.key(digest, name, "4.0.0", config)
-        cached = ledger.reusable(digest, name, "4.0.0", config)
+        key, _ = ledger.key(digest, name, "4.1.0", config)
+        cached = ledger.reusable(digest, name, "4.1.0", config)
         if cached:
             stage_keys[name] = key
             value = json.loads(Path(cached).read_text(encoding="utf-8"))
@@ -246,7 +246,7 @@ def extract_v4(
             )
             return value
 
-        key = ledger.start(digest, name, "4.0.0", config)
+        key = ledger.start(digest, name, "4.1.0", config)
         stage_keys[name] = key
         stage_start = time.perf_counter()
         try:
@@ -290,7 +290,7 @@ def extract_v4(
     audio_config = {
         "audio_analysis": enable_audio_analysis,
         "extractor": "ffmpeg-16k-plus-librosa",
-        "revision": "4.0.0",
+        "revision": "4.1.0",
     }
     audio = run_optional_stage(
         "audio_features",
@@ -620,7 +620,7 @@ def extract_v4(
             "value": float(frame["edge_density_proxy"]),
             "confidence": None,
             "extractor_id": "opencv-edge-proxy",
-            "extractor_revision": "4.0.0",
+            "extractor_revision": "4.1.0",
         })
     for point in audio_features.get("rms_curve", []):
         point_time = float(point["timestamp_seconds"])
@@ -634,7 +634,7 @@ def extract_v4(
             "value": float(point["rms"]),
             "confidence": None,
             "extractor_id": "librosa-rms",
-            "extractor_revision": "4.0.0",
+            "extractor_revision": "4.1.0",
         })
     for span in ocr_spans:
         if span.get("confidence") is None:
@@ -658,7 +658,7 @@ def extract_v4(
             "value": 1.0,
             "confidence": None,
             "extractor_id": "librosa-beat-baseline",
-            "extractor_revision": "4.0.0",
+            "extractor_revision": "4.1.0",
         })
     for event in events:
         if event["event_type"] != "cut_candidate":
@@ -671,7 +671,7 @@ def extract_v4(
             "value": 1.0,
             "confidence": event["confidence"],
             "extractor_id": "opencv-histogram",
-            "extractor_revision": "4.0.0",
+            "extractor_revision": "4.1.0",
         })
 
     tier_a_path = output / f"{digest}.tier-a.parquet"
