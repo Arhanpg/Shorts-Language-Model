@@ -12,7 +12,10 @@ from shorts_intelligence.fe_v4.physics import (
     cut_beat_sync,
     semantic_overlap,
 )
-from shorts_intelligence.fe_v4.pipeline import _sanitize_transcript_segments
+from shorts_intelligence.fe_v4.pipeline import (
+    _sanitize_transcript_segments,
+    _segment_coverage_ratio,
+)
 from shorts_intelligence.fe_v4.router import route_archetype
 from shorts_intelligence.fe_v4.serialization import compile_sfdl
 
@@ -36,12 +39,13 @@ def test_router_does_not_claim_archetype_without_semantic_probes():
         speech_ratio=None,
         music_ratio=None,
         speech_music_overlap=None,
-        cut_rate_per_min=18,
+        cut_rate_per_min=0,
         text_area_ratio=None,
         person_ratio=None,
         motion_variance=None,
     )
     assert result.primary == "unknown"
+    assert "vlm" in result.gated_lanes
 
 
 def test_cut_beat_sync_and_unavailable():
@@ -122,6 +126,19 @@ def test_asr_timestamps_are_clipped_and_out_of_range_segments_dropped():
         {"start": 9.9, "end": 10.0, "word": "ending"}
     ]
     assert warnings
+
+
+def test_asr_segment_coverage_merges_overlapping_timestamps():
+    coverage = _segment_coverage_ratio(
+        [
+            {"start_seconds": 0.0, "end_seconds": 2.0},
+            {"start_seconds": 1.0, "end_seconds": 3.0},
+            {"start_seconds": 5.0, "end_seconds": 6.0},
+        ],
+        10.0,
+    )
+    assert coverage == 0.4
+    assert _segment_coverage_ratio([], 10.0) is None
 
 
 def test_sfdl_compiler_is_compact_and_does_not_embed_full_record():

@@ -113,6 +113,35 @@ def _extract_asr(
     }
 
 
+def _segment_coverage_ratio(
+    segments: list[dict[str, Any]],
+    duration_s: float,
+) -> float | None:
+    """Estimate transcript timestamp coverage; this is not a VAD speech probability."""
+    if duration_s <= 0 or not segments:
+        return None
+    intervals = sorted(
+        (
+            max(0.0, float(segment["start_seconds"])),
+            min(duration_s, float(segment["end_seconds"])),
+        )
+        for segment in segments
+        if float(segment["end_seconds"]) > float(segment["start_seconds"])
+    )
+    if not intervals:
+        return None
+    covered = 0.0
+    current_start, current_end = intervals[0]
+    for start, end in intervals[1:]:
+        if start <= current_end:
+            current_end = max(current_end, end)
+        else:
+            covered += max(0.0, current_end - current_start)
+            current_start, current_end = start, end
+    covered += max(0.0, current_end - current_start)
+    return round(min(1.0, covered / duration_s), 6)
+
+
 def _sanitize_transcript_segments(
     segments: list[dict[str, Any]],
     duration_s: float,
@@ -306,9 +335,18 @@ def extract_v4(
         {"start_s": item["start_seconds"]}
         for item in transcript_segments
     ]
+    asr_segment_coverage = _segment_coverage_ratio(
+        transcript_segments,
+        meta["duration_s"],
+    )
+    speech_route_signal = (
+        asr_segment_coverage
+        if asr_segment_coverage is not None
+        else audio_features.get("speech_ratio")
+    )
 
     route = route_archetype(
-        speech_ratio=audio_features.get("speech_ratio"),
+        speech_ratio=speech_route_signal,
         music_ratio=audio_features.get("music_ratio"),
         speech_music_overlap=None,
         cut_rate_per_min=visual.get("cut_rate_per_min"),
@@ -407,14 +445,6 @@ def extract_v4(
         )))
     events = compile_events(events, meta["duration_ms"])
 
-    duration_ratio = None
-    if transcript_segments and meta["duration_s"] > 0:
-        speech_duration = sum(
-            max(0.0, item["end_seconds"] - item["start_seconds"])
-            for item in transcript_segments
-        )
-        duration_ratio = min(1.0, speech_duration / meta["duration_s"])
-
     features = {
         "cut_rate_per_min": FeatureValue(
             visual.get("cut_rate_per_min"),
@@ -438,10 +468,10 @@ def extract_v4(
             note="ASR output count before human review.",
         ),
         "speech_duration_ratio": FeatureValue(
-            duration_ratio,
+            asr_segment_coverage,
             None,
             "ratio",
-            note="Approximate summed ASR segment duration; overlaps may inflate this value.",
+            note="Union coverage of ASR timestamps; transcript coverage proxy, not a trained VAD speech ratio.",
         ),
         "detected_language": FeatureValue(
             asr.get("detected_language"),

@@ -49,7 +49,7 @@ def route_archetype(
         "music": music,
         "dense_ocr": text,
         "pose": person * motion,
-        "vlm": max(1 - speech, text, min(cuts / 30, 1)),
+        "vlm": max(text, person, motion, min(cuts / 30, 1)),
     }
     activated = [
         "triage",
