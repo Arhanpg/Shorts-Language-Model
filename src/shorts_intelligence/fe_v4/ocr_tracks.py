@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from statistics import median
 
-
 SAFE_ZONES = {
     "instagram": {
         "x_min": 40 / 1080,
