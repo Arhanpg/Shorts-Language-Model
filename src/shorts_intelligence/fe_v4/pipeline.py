@@ -16,6 +16,7 @@ from shorts_intelligence.telemetry.audio import analyze_audio
 
 from .contracts import ClipFeaturesV4, Event, FeatureValue, ModalityStatus
 from .ledger import StageLedger
+from .ocr import extract_ocr_features
 from .physics import compile_events, cut_beat_sync, hook_physics
 from .router import route_archetype
 from .serialization import write_parquet, write_tier_b
@@ -197,6 +198,10 @@ def extract_v4(
     asr_timeout_seconds: float = 300.0,
     enable_asr: bool = True,
     enable_audio_analysis: bool = True,
+    enable_ocr: bool = True,
+    ocr_max_frames: int = 12,
+    ocr_confidence_threshold: float = 0.50,
+    ocr_prefer_gpu: bool = False,
 ) -> dict[str, Any]:
     path = Path(path).resolve(strict=True)
     output = Path(output_dir)
@@ -326,6 +331,31 @@ def extract_v4(
         ),
     )
 
+    ocr_config = {
+        "enabled": enable_ocr,
+        "max_frames": ocr_max_frames,
+        "confidence_threshold": ocr_confidence_threshold,
+        "prefer_gpu": ocr_prefer_gpu,
+        "provider": "paddleocr-3",
+        "revision": "4.1.0",
+    }
+    ocr = run_optional_stage(
+        "ocr",
+        ocr_config,
+        lambda: (
+            extract_ocr_features(
+                path, meta["duration_s"],
+                max_frames=ocr_max_frames,
+                confidence_threshold=ocr_confidence_threshold,
+                prefer_gpu=ocr_prefer_gpu,
+                source_language=asr.get("detected_language"),
+            )
+            if enable_ocr
+            else {"status": "skipped", "engine": None, "spans": [], "note": "Disabled by configuration."}
+        ),
+    )
+    ocr_spans = ocr.get("spans", [])
+
     transcript_segments, timestamp_warnings = _sanitize_transcript_segments(
         asr.get("segments", []),
         meta["duration_s"],
@@ -350,12 +380,11 @@ def extract_v4(
         music_ratio=audio_features.get("music_ratio"),
         speech_music_overlap=None,
         cut_rate_per_min=visual.get("cut_rate_per_min"),
-        text_area_ratio=None,
+        text_area_ratio=ocr.get("bbox_area_ratio"),
         person_ratio=visual.get("person_ratio"),
         motion_variance=visual.get("motion_variance"),
     )
     optional_lanes = {
-        "ocr": "No OCR provider configured. Edge density is not OCR.",
         "pose": "No pose model configured.",
         "vlm": "No vision-language model configured.",
         "music_mood": "No music mood or text-audio embedding model configured.",
@@ -423,6 +452,29 @@ def extract_v4(
             0.0,
             {"detector": audio_features.get("method") or "librosa_baseline", "confidence_available": False},
         )))
+    for index, span in enumerate(ocr_spans):
+        stamp = min(
+            meta["duration_ms"],
+            max(0, int(round(float(span["timestamp_seconds"]) * 1000))),
+        )
+        events.append(asdict(Event(
+            f"ocr_{index:05d}", "visual", "ocr_text_span", stamp, stamp,
+            float(span.get("confidence") or 0.0),
+            {
+                "text": span.get("text"),
+                "text_normalized": span.get("text_normalized"),
+                "script": span.get("script"),
+                "bbox_xyxy": span.get("bbox_xyxy"),
+                "bbox_normalized_xyxy": span.get("bbox_normalized_xyxy"),
+                "track_id": span.get("track_id"),
+                "quality_status": span.get("quality_status"),
+                "quality_flags": span.get("quality_flags", []),
+                "accepted_candidate": span.get("accepted_candidate", False),
+                "frame_index": span.get("frame_index"),
+            },
+            extractor="shortslm-fe-v4-paddleocr",
+            extractor_revision="4.1.0",
+        )))
     for index, segment in enumerate(transcript_segments):
         start_ms = int(round(segment["start_seconds"] * 1000))
         end_ms = int(round(segment["end_seconds"] * 1000))
@@ -461,6 +513,26 @@ def extract_v4(
         "hook_first_cut_s": FeatureValue(hook.get("first_cut_s"), None, "s"),
         "hook_cuts_0_3s": FeatureValue(hook.get("cuts_0_3s"), None, "count"),
         "hook_first_speech_s": FeatureValue(hook.get("first_speech_s"), None, "s"),
+        "ocr_span_count": FeatureValue(
+            len(ocr_spans), None, "spans",
+            note="Raw PaddleOCR detections before human review.",
+        ),
+        "ocr_accepted_count": FeatureValue(
+            int(ocr.get("accepted_count", 0)), None, "spans",
+            note="Provisional candidates passing the confidence/ambiguity filter.",
+        ),
+        "ocr_track_count": FeatureValue(
+            int(ocr.get("track_count", 0)), None, "tracks",
+            note="Temporal OCR text tracks across sampled frames.",
+        ),
+        "ocr_text_char_count": FeatureValue(
+            int(ocr.get("text_char_count", 0)), None, "characters",
+            note="Character count across raw OCR spans; frame duplicates may remain.",
+        ),
+        "ocr_bbox_area_ratio": FeatureValue(
+            ocr.get("bbox_area_ratio"), None, "ratio",
+            note="Mean per-sampled-frame normalized OCR box area, not semantic text density.",
+        ),
         "speech_segment_count": FeatureValue(
             len(transcript_segments),
             None,
@@ -510,10 +582,11 @@ def extract_v4(
         visual.get("note", ""),
         audio.get("note", ""),
         asr.get("note", ""),
+        ocr.get("note", ""),
         *timestamp_warnings,
     ]
     record = ClipFeaturesV4(
-        "4.0.0",
+        "4.1.0",
         {
             **meta,
             "platform": platform,
@@ -522,7 +595,7 @@ def extract_v4(
         },
         {
             "pipeline": "ShortsLM-FE",
-            "version": "4.0.0",
+            "version": "4.1.0",
             "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
             "stage_keys": stage_keys,
         },
@@ -562,6 +635,19 @@ def extract_v4(
             "confidence": None,
             "extractor_id": "librosa-rms",
             "extractor_revision": "4.0.0",
+        })
+    for span in ocr_spans:
+        if span.get("confidence") is None:
+            continue
+        rows.append({
+            "media_sha256": digest,
+            "stage_key": stage_keys.get("ocr", "ocr"),
+            "timestamp_ms": int(round(float(span["timestamp_seconds"]) * 1000)),
+            "feature_name": "ocr_text_confidence",
+            "value": float(span["confidence"]),
+            "confidence": float(span["confidence"]),
+            "extractor_id": span.get("engine") or "paddleocr",
+            "extractor_revision": "4.1.0",
         })
     for beat in beat_times:
         rows.append({
