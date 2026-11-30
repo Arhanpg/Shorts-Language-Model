@@ -75,7 +75,16 @@ def compile_sfdl(record: dict[str, Any], max_events: int = 24) -> str:
     events = sorted(
         record.get("events", []),
         key=lambda item: (item["start_ms"], item["end_ms"]),
-    )[:max_events]
+    )
+    if len(events) > max_events and max_events > 1:
+        indices = {
+            round(index * (len(events) - 1) / (max_events - 1))
+            for index in range(max_events)
+        }
+        events = [events[index] for index in sorted(indices)]
+    else:
+        events = events[:max_events]
+
     lines.append(
         f"events[{len(events)}] (start-end ms | modality:type | confidence | payload):"
     )
@@ -110,7 +119,6 @@ def write_tier_b(
         "schema_version": "SFDL-v4",
         "media_sha256": record.get("media", {}).get("sha256"),
         "prompt": prompt,
-        "record": record,
     }
     output_path.write_text(
         json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n",

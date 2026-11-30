@@ -7,7 +7,7 @@ The report's 469-token example, 161.7x compression, 41.6% runtime reduction, and
 
 ## Decisions
 1. Keep v3 analyzer and historical feature records readable. v4 is additive and versioned; never rewrite historical output in place.
-2. Establish deterministic, dependency-light triage and physics before heavyweight models.
+2. Establish deterministic triage and physics before heavyweight models.
 3. Every modality reports availability, status, extractor identity, revision and warnings. Missing output is null/unavailable, never a fabricated zero or caption.
 4. Route softly across talking-head, motivational/speech-over-music, dance/music, visual montage, and text/meme archetypes; preserve mixed probabilities.
 5. Keep numeric observations in Arrow/Parquet (Tier A); produce compact shot/event-aligned SFDL text/JSONL (Tier B).
@@ -16,22 +16,26 @@ The report's 469-token example, 161.7x compression, 41.6% runtime reduction, and
 8. Heavy models are optional extras, individually pinned and capability-probed. No lane is marked complete when a model is missing.
 
 ## Delivery sequence
-### P0 — contracts and reliable baseline
-- Stable v4 event and feature schema with per-feature confidence/status/provenance.
-- Low-cost media triage: ffprobe metadata, sampled-frame histogram cut candidates, edge-density proxy, and audio RMS. These are explicitly proxies, not neural speech, OCR, shot, or person detectors.
-- Soft archetype router with transparent rules and routing reasons.
-- Deterministic 0–3s hook metrics, cut/beat synchrony utility, OCR temporal-track collapse, platform safe-zone geometry and transcript/OCR overlap utility.
+### P0 — multimodal baseline and durable outputs (this PR)
+- Stable v4 event and feature schema with confidence/status/provenance.
+- Low-cost triage: ffprobe metadata, sampled-frame histogram cut candidates and edge-density proxy. These are explicitly not neural shot/text/person detectors.
+- Reuse the repository's existing isolated Faster-Whisper/VidTrace ASR path, including VAD retry, segment diagnostics and timeout. Clip any segment/word timestamp beyond the video duration before event compilation; preserve warnings.
+- Reuse existing librosa acoustic descriptors and beat/onset candidates as a clearly labeled baseline. Compute deterministic 0–3s hook features and cut-to-beat synchronization metrics.
+- Soft archetype router with transparent rules. Return unknown when semantic speech/music/person probes are unavailable.
+- OCR temporal-track collapse, platform safe-zone geometry and transcript/OCR overlap utilities are implemented as tested components; a provider-backed OCR lane is not enabled in this P0 notebook.
 - SQLite WAL stage ledger with content/config-keyed resume.
-- Tier A Parquet writer and Tier B compact SFDL compiler.
+- Tier A Parquet numeric observations and Tier B compact SFDL prompt/event graph. The Tier B artifact does not duplicate the full feature record.
 - Colab entry point with persistent Drive state, anonymous repository downloader, local artifact persistence before upload, and strict completion-after-push semantics.
 
-### P1 — robust audio
-- Speech gate with fail-open behavior and false-positive accounting.
-- ASR hallucination defences and language/script/code-switch metadata; compare Whisper with Indic models on a human-reviewed Hinglish/Indic set.
-- Conditional vocal separation, beat/downbeat, music structure, CLAP mood and vocal prosody only after model licensing, dependency and pilot gates.
+### P1 — audio quality and Indic coverage
+- Evaluate ASR segment QA and non-speech hallucinations on human-reviewed dance/instrumental clips.
+- Add a speech/music classifier and language/script/code-switch metadata; compare Whisper with Indic models on a reviewed Hinglish/Indic set.
+- Conditional vocal separation, Beat This!/downbeat and music structure, CLAP mood and vocal prosody only after model licensing, dependency and pilot gates.
 
-### P2 — advanced vision
-- Shot-aware frame selection; OCR track association; pose, camera flow, technical/aesthetic quality; budgeted VLM scene captions.
+### P2 — advanced vision and wave batching
+- Integrate RapidOCR ONNX with OCR track association; validate Indic scripts on human-reviewed frames.
+- Add shot-aware frame selection, pose, camera flow, technical/aesthetic quality and budgeted VLM scene captions.
+- Batch models in waves with explicit VRAM eviction; retain SQLite content/config-keyed stage artifacts.
 - Model outputs require model ID/revision, frame timestamp, confidence and QA status.
 
 ### P3 — dataset/learning layer

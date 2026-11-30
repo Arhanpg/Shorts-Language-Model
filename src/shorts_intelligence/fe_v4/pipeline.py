@@ -1,19 +1,24 @@
-"""Runnable v4 deterministic baseline with Tier A/B artifacts."""
+"""ShortsLM-FE v4 deterministic and ASR/audio baseline pipeline."""
 from __future__ import annotations
 
 import hashlib
 import json
+import tempfile
 import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable
 
+from shorts_intelligence.media.extract import extract_audio_wav
+from shorts_intelligence.telemetry.asr import transcribe_audio
+from shorts_intelligence.telemetry.audio import analyze_audio
+
 from .contracts import ClipFeaturesV4, Event, FeatureValue, ModalityStatus
 from .ledger import StageLedger
-from .physics import compile_events, hook_physics
+from .physics import compile_events, cut_beat_sync, hook_physics
 from .router import route_archetype
 from .serialization import write_parquet, write_tier_b
-from .triage import ffprobe, probe_audio, probe_visual
+from .triage import ffprobe, probe_visual
 
 
 def sha256_file(path: Path | str) -> str:
@@ -30,6 +35,123 @@ def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
     temp.replace(path)
 
 
+def _extract_audio_features(path: Path, audio_present: bool) -> dict[str, Any]:
+    if not audio_present:
+        return {
+            "status": "skipped",
+            "features": {},
+            "note": "No audio stream was present.",
+        }
+    with tempfile.TemporaryDirectory(prefix="shortslm-fe-v4-audio-") as temp_dir:
+        wav_path = Path(temp_dir) / "audio_16k_mono.wav"
+        extracted = extract_audio_wav(path, wav_path)
+        if extracted is None:
+            return {
+                "status": "skipped",
+                "features": {},
+                "note": "No usable audio stream was extracted.",
+            }
+        features = analyze_audio(extracted).model_dump(mode="json")
+    status = "complete" if features.get("analyzed") else "partial"
+    return {
+        "status": status,
+        "features": features,
+        "note": features.get("warning"),
+    }
+
+
+def _extract_asr(
+    path: Path,
+    audio_present: bool,
+    model_name: str,
+    device: str,
+    compute_type: str,
+    timeout_seconds: float,
+) -> dict[str, Any]:
+    if not audio_present:
+        return {
+            "status": "skipped",
+            "segments": [],
+            "engine": None,
+            "detected_language": None,
+            "note": "No audio stream was present.",
+        }
+    with tempfile.TemporaryDirectory(prefix="shortslm-fe-v4-asr-") as temp_dir:
+        wav_path = Path(temp_dir) / "audio_16k_mono.wav"
+        extracted = extract_audio_wav(path, wav_path)
+        if extracted is None:
+            return {
+                "status": "skipped",
+                "segments": [],
+                "engine": None,
+                "detected_language": None,
+                "note": "No usable audio stream was extracted.",
+            }
+        segments, engine_name, language = transcribe_audio(
+            extracted,
+            model_name=model_name,
+            device=device,
+            compute_type=compute_type,
+            timeout_seconds=timeout_seconds,
+        )
+    dumped_segments = [segment.model_dump(mode="json") for segment in segments]
+    flagged = sum(bool(segment.get("quality_flags")) for segment in dumped_segments)
+    used_vad_retry = any(segment.get("vad_retry_used") for segment in dumped_segments)
+    partial = not dumped_segments or flagged > 0 or used_vad_retry
+    return {
+        "status": "partial" if partial else "complete",
+        "segments": dumped_segments,
+        "engine": engine_name,
+        "detected_language": language,
+        "note": (
+            f"{len(dumped_segments)} segments; {flagged} flagged; "
+            f"VAD-disabled retry used: {used_vad_retry}."
+            if dumped_segments
+            else "ASR returned zero segments; absence of speech is not established."
+        ),
+    }
+
+
+def _sanitize_transcript_segments(
+    segments: list[dict[str, Any]],
+    duration_s: float,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    sanitized = []
+    warnings = []
+    for source in segments:
+        item = dict(source)
+        start_s = float(item.get("start_seconds", 0.0))
+        end_s = float(item.get("end_seconds", start_s))
+        if start_s >= duration_s:
+            warnings.append("Dropped ASR segment starting beyond video duration.")
+            continue
+        clipped_start = max(0.0, start_s)
+        clipped_end = min(duration_s, max(clipped_start, end_s))
+        if clipped_start != start_s or clipped_end != end_s:
+            item["quality_flags"] = list(item.get("quality_flags") or [])
+            item["quality_flags"].append("timestamp_clipped_to_video_duration")
+            warnings.append("Clipped an ASR segment to the video timeline.")
+        item["start_seconds"] = clipped_start
+        item["end_seconds"] = clipped_end
+
+        safe_words = []
+        for raw_word in item.get("words", []):
+            word = dict(raw_word)
+            if word.get("start") is None or word.get("end") is None:
+                safe_words.append(word)
+                continue
+            word_start = float(word["start"])
+            word_end = float(word["end"])
+            if word_start >= duration_s:
+                continue
+            word["start"] = max(0.0, word_start)
+            word["end"] = min(duration_s, max(word["start"], word_end))
+            safe_words.append(word)
+        item["words"] = safe_words
+        sanitized.append(item)
+    return sanitized, warnings
+
+
 def extract_v4(
     path: Path | str,
     output_dir: Path | str,
@@ -37,12 +159,33 @@ def extract_v4(
     media_id: str | None = None,
     rights: dict[str, Any] | None = None,
     ledger: StageLedger | None = None,
+    max_duration_seconds: float = 180.0,
+    max_file_size_mb: int = 1000,
+    asr_model: str = "large-v3-turbo",
+    asr_device: str = "auto",
+    asr_compute_type: str = "int8_float16",
+    asr_timeout_seconds: float = 300.0,
+    enable_asr: bool = True,
+    enable_audio_analysis: bool = True,
 ) -> dict[str, Any]:
     path = Path(path).resolve(strict=True)
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)
+    if path.stat().st_size > max_file_size_mb * 1024 * 1024:
+        raise ValueError(f"Media file exceeds the {max_file_size_mb} MB limit.")
+
     digest = sha256_file(path)
     meta = ffprobe(path)
+    if meta["width"] <= 0 or meta["height"] <= 0:
+        raise ValueError("Input has no usable video stream.")
+    if meta["duration_s"] <= 0:
+        raise ValueError("Video duration could not be determined.")
+    if meta["duration_s"] > max_duration_seconds:
+        raise ValueError(
+            f"Video duration {meta['duration_s']:.2f}s exceeds "
+            f"the {max_duration_seconds:.2f}s limit."
+        )
+
     ledger = ledger or StageLedger(output / "stages.sqlite3")
     started = time.perf_counter()
     modalities: dict[str, ModalityStatus] = {}
@@ -61,7 +204,7 @@ def extract_v4(
             status = value.get("status", "complete")
             modalities[name] = ModalityStatus(
                 status=status,
-                engine=name,
+                engine=value.get("engine") or name,
                 detail=value.get("note"),
                 elapsed_ms=0.0,
                 warnings=["Reused content-addressed stage artifact."],
@@ -81,7 +224,7 @@ def extract_v4(
             ledger.finish(key, status, str(artifact))
             modalities[name] = ModalityStatus(
                 status=status,
-                engine=name,
+                engine=value.get("engine") or name,
                 detail=value.get("note"),
                 elapsed_ms=round((time.perf_counter() - stage_start) * 1000, 2),
             )
@@ -91,31 +234,93 @@ def extract_v4(
             modalities[name] = ModalityStatus("failed", name, detail=str(exc))
             raise
 
+    def run_optional_stage(
+        name: str,
+        config: dict,
+        function: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
+        try:
+            return run_stage(name, config, function)
+        except Exception as exc:
+            return {
+                "status": "failed",
+                "note": f"{type(exc).__name__}: {exc}",
+            }
+
     visual = run_stage(
         "visual_probe",
         {"sample_fps": 1.0, "max_frames": 48},
         lambda: probe_visual(path, meta["duration_s"]),
     )
-    audio = run_stage(
-        "audio_probe",
-        {"extractor": "pyav_frame_rms", "revision": "4.0.0"},
-        lambda: probe_audio(path),
+    audio_config = {
+        "audio_analysis": enable_audio_analysis,
+        "extractor": "ffmpeg-16k-plus-librosa",
+        "revision": "4.0.0",
+    }
+    audio = run_optional_stage(
+        "audio_features",
+        audio_config,
+        lambda: (
+            _extract_audio_features(path, meta["audio_present"])
+            if enable_audio_analysis
+            else {"status": "skipped", "features": {}, "note": "Disabled by configuration."}
+        ),
     )
+    asr_config = {
+        "enabled": enable_asr,
+        "model": asr_model,
+        "device": asr_device,
+        "compute_type": asr_compute_type,
+        "timeout_seconds": asr_timeout_seconds,
+    }
+    asr = run_optional_stage(
+        "asr",
+        asr_config,
+        lambda: (
+            _extract_asr(
+                path,
+                meta["audio_present"],
+                asr_model,
+                asr_device,
+                asr_compute_type,
+                asr_timeout_seconds,
+            )
+            if enable_asr
+            else {
+                "status": "skipped",
+                "segments": [],
+                "engine": None,
+                "detected_language": None,
+                "note": "Disabled by configuration.",
+            }
+        ),
+    )
+
+    transcript_segments, timestamp_warnings = _sanitize_transcript_segments(
+        asr.get("segments", []),
+        meta["duration_s"],
+    )
+    audio_features = audio.get("features", {})
+    speech_events = [
+        {"start_s": item["start_seconds"]}
+        for item in transcript_segments
+    ]
+
     route = route_archetype(
-        speech_ratio=audio.get("speech_ratio"),
-        music_ratio=audio.get("music_ratio"),
-        speech_music_overlap=audio.get("overlap_ratio"),
+        speech_ratio=audio_features.get("speech_ratio"),
+        music_ratio=audio_features.get("music_ratio"),
+        speech_music_overlap=None,
         cut_rate_per_min=visual.get("cut_rate_per_min"),
         text_area_ratio=None,
         person_ratio=visual.get("person_ratio"),
         motion_variance=visual.get("motion_variance"),
     )
     optional_lanes = {
-        "asr": "No speech classifier or ASR model configured.",
         "ocr": "No OCR provider configured. Edge density is not OCR.",
         "pose": "No pose model configured.",
-        "music": "No beat or music-structure model configured.",
         "vlm": "No vision-language model configured.",
+        "music_mood": "No music mood or text-audio embedding model configured.",
+        "vocal_separation": "No source-separation model configured.",
     }
     for lane, detail in optional_lanes.items():
         modalities[lane] = ModalityStatus(
@@ -127,8 +332,24 @@ def extract_v4(
     hook = hook_physics(
         meta["duration_s"],
         visual["cut_times_s"],
-        audio_rms=audio.get("rms_samples", []),
+        speech_events=speech_events,
+        audio_rms=[
+            (float(point["timestamp_seconds"]), float(point["rms"]))
+            for point in audio_features.get("rms_curve", [])
+        ],
     )
+    beat_times = [
+        float(timestamp)
+        for timestamp in audio_features.get("beat_times_seconds", [])
+        if 0 <= float(timestamp) <= meta["duration_s"]
+    ]
+    onset_times = [
+        float(timestamp)
+        for timestamp in audio_features.get("onset_times_seconds", [])
+        if 0 <= float(timestamp) <= meta["duration_s"]
+    ]
+    beat_sync = cut_beat_sync(visual["cut_times_s"], beat_times)
+
     events = []
     for index, cut in enumerate(visual["cut_times_s"]):
         stamp = min(meta["duration_ms"], max(0, int(round(cut * 1000))))
@@ -138,33 +359,115 @@ def extract_v4(
             "cut_candidate",
             stamp,
             stamp,
-            0.35,
-            {"detector": "histogram_proxy"},
+            0.0,
+            {"detector": "histogram_proxy", "confidence_available": False},
+        )))
+    for index, beat in enumerate(beat_times):
+        stamp = int(round(beat * 1000))
+        events.append(asdict(Event(
+            f"beat_{index:05d}",
+            "audio",
+            "beat_candidate",
+            stamp,
+            stamp,
+            0.0,
+            {"detector": audio_features.get("method") or "librosa_baseline", "confidence_available": False},
+        )))
+    for index, onset in enumerate(onset_times):
+        stamp = int(round(onset * 1000))
+        events.append(asdict(Event(
+            f"onset_{index:05d}",
+            "audio",
+            "onset_candidate",
+            stamp,
+            stamp,
+            0.0,
+            {"detector": audio_features.get("method") or "librosa_baseline", "confidence_available": False},
+        )))
+    for index, segment in enumerate(transcript_segments):
+        start_ms = int(round(segment["start_seconds"] * 1000))
+        end_ms = int(round(segment["end_seconds"] * 1000))
+        confidence = segment.get("confidence")
+        events.append(asdict(Event(
+            f"speech_{index:05d}",
+            "audio",
+            "speech_segment",
+            start_ms,
+            end_ms,
+            float(confidence) if confidence is not None else 0.0,
+            {
+                "text": segment["text"],
+                "language": segment.get("language"),
+                "script": segment.get("script"),
+                "quality_status": segment.get("quality_status"),
+                "quality_flags": segment.get("quality_flags", []),
+                "confidence_available": confidence is not None,
+            },
         )))
     events = compile_events(events, meta["duration_ms"])
+
+    duration_ratio = None
+    if transcript_segments and meta["duration_s"] > 0:
+        speech_duration = sum(
+            max(0.0, item["end_seconds"] - item["start_seconds"])
+            for item in transcript_segments
+        )
+        duration_ratio = min(1.0, speech_duration / meta["duration_s"])
+
     features = {
         "cut_rate_per_min": FeatureValue(
             visual.get("cut_rate_per_min"),
-            0.35,
+            None,
             "cuts/min",
             note="Histogram proxy; not a neural shot detector.",
         ),
         "edge_density_proxy": FeatureValue(
             visual.get("text_area_proxy"),
-            0.25,
+            None,
             "ratio",
             note="Image edge density is not text area or OCR.",
         ),
-        "hook_first_cut_s": FeatureValue(hook.get("first_cut_s"), 0.35, "s"),
-        "hook_cuts_0_3s": FeatureValue(hook.get("cuts_0_3s"), 0.35, "count"),
-        "audio_rms_mean": FeatureValue(
-            sum(value for _, value in audio.get("rms_samples", []))
-            / len(audio["rms_samples"])
-            if audio.get("rms_samples") else None,
-            0.5,
-            "amplitude",
+        "hook_first_cut_s": FeatureValue(hook.get("first_cut_s"), None, "s"),
+        "hook_cuts_0_3s": FeatureValue(hook.get("cuts_0_3s"), None, "count"),
+        "hook_first_speech_s": FeatureValue(hook.get("first_speech_s"), None, "s"),
+        "speech_segment_count": FeatureValue(
+            len(transcript_segments),
+            None,
+            "segments",
+            note="ASR output count before human review.",
+        ),
+        "speech_duration_ratio": FeatureValue(
+            duration_ratio,
+            None,
+            "ratio",
+            note="Approximate summed ASR segment duration; overlaps may inflate this value.",
+        ),
+        "detected_language": FeatureValue(
+            asr.get("detected_language"),
+            None,
+            note="ASR language detection; not human-verified.",
+        ),
+        "audio_rms_mean": FeatureValue(audio_features.get("rms_mean"), None, "amplitude"),
+        "audio_silence_ratio": FeatureValue(audio_features.get("silence_ratio"), None, "ratio"),
+        "estimated_tempo_bpm": FeatureValue(
+            audio_features.get("estimated_tempo_bpm"),
+            None,
+            "bpm",
+            note="Librosa baseline; validate against Beat This! on the pilot.",
+        ),
+        "beat_count": FeatureValue(len(beat_times), None, "beats"),
+        "cut_beat_sync_f1": FeatureValue(
+            beat_sync.get("f1"),
+            None,
+            note="Unavailable when no beat/cut evidence is present.",
+        ),
+        "cut_beat_median_error_ms": FeatureValue(
+            beat_sync.get("median_error_ms"),
+            None,
+            "ms",
         ),
     }
+
     rights = rights or {
         "status": "NOT_ASSESSED",
         "media_analysis_permitted": None,
@@ -172,6 +475,12 @@ def extract_v4(
         "derived_artifact_retention_permitted": None,
         "model_training_permitted": False,
     }
+    warnings = [
+        visual.get("note", ""),
+        audio.get("note", ""),
+        asr.get("note", ""),
+        *timestamp_warnings,
+    ]
     record = ClipFeaturesV4(
         "4.0.0",
         {
@@ -192,7 +501,7 @@ def extract_v4(
         features,
         events,
         {
-            "warnings": [visual.get("note", ""), audio.get("note", "")],
+            "warnings": [warning for warning in warnings if warning],
             "training_readiness": "NOT_READY",
         },
     ).to_dict()
@@ -205,22 +514,38 @@ def extract_v4(
             "timestamp_ms": frame["timestamp_ms"],
             "feature_name": "edge_density_proxy",
             "value": float(frame["edge_density_proxy"]),
-            "confidence": 0.25,
+            "confidence": None,
             "extractor_id": "opencv-edge-proxy",
             "extractor_revision": "4.0.0",
         })
-    for timestamp, value in audio.get("rms_samples", []):
+    for point in audio_features.get("rms_curve", []):
+        point_time = float(point["timestamp_seconds"])
+        if not 0 <= point_time <= meta["duration_s"]:
+            continue
         rows.append({
             "media_sha256": digest,
-            "stage_key": stage_keys["audio_probe"],
-            "timestamp_ms": int(round(timestamp * 1000)),
+            "stage_key": stage_keys.get("audio_features", "audio_features"),
+            "timestamp_ms": int(round(point_time * 1000)),
             "feature_name": "audio_rms",
-            "value": float(value),
-            "confidence": 0.5,
-            "extractor_id": "pyav-rms",
+            "value": float(point["rms"]),
+            "confidence": None,
+            "extractor_id": "librosa-rms",
+            "extractor_revision": "4.0.0",
+        })
+    for beat in beat_times:
+        rows.append({
+            "media_sha256": digest,
+            "stage_key": stage_keys.get("audio_features", "audio_features"),
+            "timestamp_ms": int(round(beat * 1000)),
+            "feature_name": "beat_candidate",
+            "value": 1.0,
+            "confidence": None,
+            "extractor_id": "librosa-beat-baseline",
             "extractor_revision": "4.0.0",
         })
     for event in events:
+        if event["event_type"] != "cut_candidate":
+            continue
         rows.append({
             "media_sha256": digest,
             "stage_key": stage_keys["visual_probe"],

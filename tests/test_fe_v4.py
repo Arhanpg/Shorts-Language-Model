@@ -12,7 +12,9 @@ from shorts_intelligence.fe_v4.physics import (
     cut_beat_sync,
     semantic_overlap,
 )
+from shorts_intelligence.fe_v4.pipeline import _sanitize_transcript_segments
 from shorts_intelligence.fe_v4.router import route_archetype
+from shorts_intelligence.fe_v4.serialization import compile_sfdl
 
 
 def test_router_probabilities_sum_to_one():
@@ -70,13 +72,80 @@ def test_event_bounds_and_duplicate_ids_are_strict():
 
 def test_ocr_temporal_track_collapse():
     observations = [
-        {"timestamp_ms": 0, "text": "SAVE THIS", "confidence": 0.9, "bbox_norm": (0.1, 0.2, 0.7, 0.3)},
-        {"timestamp_ms": 300, "text": "SAVE TH1S", "confidence": 0.8, "bbox_norm": (0.1, 0.2, 0.7, 0.3)},
+        {
+            "timestamp_ms": 0,
+            "text": "SAVE THIS",
+            "confidence": 0.9,
+            "bbox_norm": (0.1, 0.2, 0.7, 0.3),
+        },
+        {
+            "timestamp_ms": 300,
+            "text": "SAVE TH1S",
+            "confidence": 0.8,
+            "bbox_norm": (0.1, 0.2, 0.7, 0.3),
+        },
     ]
     tracks = collapse_ocr_tracks(observations, "instagram")
     assert len(tracks) == 1
     assert tracks[0].observation_count == 2
     assert classify_safe_zone((0.1, 0.2, 0.7, 0.3), "instagram")[0] == "hook_top_safe"
+
+
+def test_asr_timestamps_are_clipped_and_out_of_range_segments_dropped():
+    segments, warnings = _sanitize_transcript_segments(
+        [
+            {
+                "start_seconds": 9.8,
+                "end_seconds": 10.4,
+                "text": "ending phrase",
+                "quality_flags": [],
+                "words": [
+                    {"start": 9.9, "end": 10.2, "word": "ending"},
+                    {"start": 10.2, "end": 10.4, "word": "phrase"},
+                ],
+            },
+            {
+                "start_seconds": 10.1,
+                "end_seconds": 10.5,
+                "text": "outside",
+                "quality_flags": [],
+                "words": [],
+            },
+        ],
+        10.0,
+    )
+    assert len(segments) == 1
+    assert segments[0]["start_seconds"] == 9.8
+    assert segments[0]["end_seconds"] == 10.0
+    assert segments[0]["quality_flags"] == ["timestamp_clipped_to_video_duration"]
+    assert segments[0]["words"] == [
+        {"start": 9.9, "end": 10.0, "word": "ending"}
+    ]
+    assert warnings
+
+
+def test_sfdl_compiler_is_compact_and_does_not_embed_full_record():
+    record = {
+        "media": {"platform": "youtube", "media_id": "abc", "duration_ms": 1000},
+        "route": {"primary": "unknown", "probabilities": {"talking_head": 0.2}},
+        "features": {"hook_cuts_0_3s": {"value": 2, "confidence": 0.5, "unit": "count"}},
+        "events": [
+            {
+                "event_id": "speech_0",
+                "start_ms": 0,
+                "end_ms": 500,
+                "modality": "audio",
+                "event_type": "speech_segment",
+                "confidence": 0.7,
+                "payload": {"text": "hello world"},
+            }
+        ],
+        "training_readiness": "NOT_READY",
+        "private_blob": "do not leak this unrelated field",
+    }
+    prompt = compile_sfdl(record)
+    assert "hello world" in prompt
+    assert "private_blob" not in prompt
 
 
 def test_sqlite_ledger_reuses_only_successful_existing_artifact(tmp_path):
