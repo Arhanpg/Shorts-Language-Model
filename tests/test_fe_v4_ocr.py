@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from shorts_intelligence.schemas import OCRSpan
 from shorts_intelligence.fe_v4 import ocr as ocr_module
+from shorts_intelligence.schemas import OCRSpan
 
 
 class FakeCapture:
