@@ -144,6 +144,10 @@ def _enrich_ocr_spans(spans, selected_frames, confidence_threshold: float):
         short_ambiguous = len(normalized_text) == 1 and script in {"Latn", "Zyyy"}
         if short_ambiguous:
             flags.append("short_text_candidate")
+        if 1 < len(normalized_text) <= 2:
+            flags.append("very_short_text_candidate")
+        if normalized_box is None:
+            flags.append("missing_or_invalid_bbox")
         if normalized_box and (
             normalized_box[0] <= 0.005
             or normalized_box[1] <= 0.005
@@ -170,6 +174,11 @@ def _enrich_ocr_spans(spans, selected_frames, confidence_threshold: float):
         accepted = (
             span.confidence >= confidence_threshold
             and not short_ambiguous
+            and not any(flag in flags for flag in (
+                "very_short_text_candidate",
+                "bbox_touches_frame_edge",
+                "missing_or_invalid_bbox",
+            ))
             and not duplicate
         )
         enriched = span.model_copy(update={
