@@ -144,6 +144,14 @@ def _extract_asr(
         ),
     }
 
+def _run_guarded(semaphore: Any | None, function: Callable[[], Any]) -> Any:
+    """Run heavyweight inference while holding the shared process-local GPU slot."""
+    if semaphore is None:
+        return function()
+    with semaphore:
+        return function()
+
+
 def _segment_coverage_ratio(
     segments: list[dict[str, Any]],
     duration_s: float,
@@ -233,6 +241,7 @@ def extract_v4(
     ocr_max_frames: int = 12,
     ocr_confidence_threshold: float = 0.50,
     ocr_prefer_gpu: bool = False,
+    gpu_semaphore: Any | None = None,
 ) -> dict[str, Any]:
     path = Path(path).resolve(strict=True)
     output = Path(output_dir)
@@ -377,15 +386,18 @@ def extract_v4(
                 "asr",
                 asr_config,
                 lambda: (
-                    _extract_asr(
-                        path,
-                        meta["audio_present"],
-                        asr_model,
-                        asr_device,
-                        asr_compute_type,
-                        asr_timeout_seconds,
-                        get_shared_audio_path(),
-                        asr_cpu_threads,
+                    _run_guarded(
+                        gpu_semaphore if asr_device != "cpu" else None,
+                        lambda: _extract_asr(
+                            path,
+                            meta["audio_present"],
+                            asr_model,
+                            asr_device,
+                            asr_compute_type,
+                            asr_timeout_seconds,
+                            get_shared_audio_path(),
+                            asr_cpu_threads,
+                        ),
                     )
                     if enable_asr
                     else {
@@ -415,12 +427,15 @@ def extract_v4(
         "ocr",
         ocr_config,
         lambda: (
-            extract_ocr_features(
-                path, meta["duration_s"],
-                max_frames=ocr_max_frames,
-                confidence_threshold=ocr_confidence_threshold,
-                prefer_gpu=ocr_prefer_gpu,
-                source_language=asr.get("detected_language"),
+            _run_guarded(
+                gpu_semaphore if ocr_prefer_gpu else None,
+                lambda: extract_ocr_features(
+                    path, meta["duration_s"],
+                    max_frames=ocr_max_frames,
+                    confidence_threshold=ocr_confidence_threshold,
+                    prefer_gpu=ocr_prefer_gpu,
+                    source_language=asr.get("detected_language"),
+                ),
             )
             if enable_ocr
             else {"status": "skipped", "engine": None, "spans": [], "note": "Disabled by configuration."}

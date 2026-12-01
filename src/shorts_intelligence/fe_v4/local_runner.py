@@ -1,0 +1,1221 @@
+"""Windows-friendly v4.1.3 feature extraction with durable resume and GitHub publishing."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import shutil
+import sqlite3
+import tempfile
+import threading
+import time
+from collections import defaultdict, deque
+from collections.abc import Iterable
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from queue import Empty, Queue
+from threading import Event, Semaphore, Thread
+from typing import Any, Literal
+from urllib.parse import parse_qs, quote, urlparse
+
+import requests
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from shorts_intelligence.discovery.downloader import DownloadError, download_candidate
+from shorts_intelligence.discovery.models import DiscoveredCandidate
+from shorts_intelligence.fe_v4.ledger import StageLedger
+from shorts_intelligence.fe_v4.parallel import iter_parallel_results
+from shorts_intelligence.fe_v4.pipeline import extract_v4
+
+features_app = typer.Typer(
+    name="features",
+    help="Extract local Shorts/Reels features and publish each clip to a private GitHub repository.",
+    no_args_is_help=True,
+)
+console = Console()
+_DEFAULT_DESTINATION_REPO = "Arhanpg/ShortsLM-Personal-Features"
+_DEFAULT_DESTINATION_PREFIX = "personal_pilot/features_v4_1_3"
+_FEATURE_SUFFIX = ".fe-v4.json"
+_YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_IG_ID_RE = re.compile(r"^[A-Za-z0-9_-]{5,32}$")
+_DOWNLOAD_DONE = object()
+
+
+@dataclass(frozen=True, slots=True)
+class URLItem:
+    platform: Literal["youtube", "instagram"]
+    media_id: str
+    url: str
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return self.platform, self.media_id
+
+
+def canonicalize_url(platform: str, raw_url: str) -> URLItem | None:
+    """Normalize YouTube and Instagram links to stable platform-specific IDs."""
+    raw_url = raw_url.strip().strip("<>")
+    if not raw_url:
+        return None
+    if not re.match(r"^https?://", raw_url, flags=re.IGNORECASE):
+        raw_url = "https://" + raw_url.lstrip("/")
+    parsed = urlparse(raw_url)
+    host = (parsed.hostname or "").casefold()
+    parts = [part for part in parsed.path.split("/") if part]
+
+    if platform == "youtube":
+        if host not in {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtu.be"}:
+            return None
+        media_id: str | None = None
+        if host.endswith("youtu.be") and parts:
+            media_id = parts[0]
+        elif parts and parts[0].casefold() in {"shorts", "embed", "live", "v"}:
+            media_id = parts[1] if len(parts) > 1 else None
+        elif parts and parts[0].casefold() == "watch":
+            media_id = parse_qs(parsed.query).get("v", [None])[0]
+        if not media_id or not _YT_ID_RE.fullmatch(media_id):
+            return None
+        return URLItem("youtube", media_id, f"https://www.youtube.com/shorts/{media_id}")
+
+    if platform == "instagram":
+        if host not in {"instagram.com", "www.instagram.com", "m.instagram.com"}:
+            return None
+        if len(parts) < 2 or parts[0].casefold() not in {"reel", "reels", "p"}:
+            return None
+        media_id = parts[1]
+        if not _IG_ID_RE.fullmatch(media_id):
+            return None
+        return URLItem("instagram", media_id, f"https://www.instagram.com/reel/{media_id}/")
+    return None
+
+
+def _find_source_file(input_dir: Path, stem: str) -> Path:
+    allowed = {stem.casefold(), f"{stem}.txt".casefold()}
+    matches = [
+        path for path in input_dir.iterdir()
+        if path.is_file() and path.name.casefold() in allowed
+    ]
+    if not matches:
+        raise FileNotFoundError(
+            f"Missing {stem}.txt (Windows may hide the extension) in {input_dir}"
+        )
+    if len(matches) > 1:
+        raise RuntimeError(f"Multiple files match {stem}: {matches}")
+    return matches[0]
+
+
+def load_url_inventory(
+    input_dir: Path, platform: str = "all"
+) -> tuple[list[URLItem], dict[str, int]]:
+    """Read the URL text files, deduplicate IDs, and interleave platforms stably."""
+    input_dir = input_dir.expanduser().resolve(strict=True)
+    if not input_dir.is_dir():
+        raise NotADirectoryError(input_dir)
+    selected = ("instagram", "youtube") if platform == "all" else (platform,)
+    grouped: dict[str, deque[URLItem]] = defaultdict(deque)
+    seen: set[tuple[str, str]] = set()
+    stats = {
+        "lines": 0, "valid_unique": 0, "duplicate_ids": 0,
+        "invalid_lines": 0, "instagram": 0, "youtube": 0,
+    }
+    stems = {"instagram": "instagram_reels", "youtube": "youtube_shorts"}
+    for source_platform in selected:
+        source_path = _find_source_file(input_dir, stems[source_platform])
+        with source_path.open("r", encoding="utf-8-sig", errors="replace") as stream:
+            for line in stream:
+                stats["lines"] += 1
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                match = re.search(r"https?://[^\s<>]+", stripped, flags=re.IGNORECASE)
+                raw_url = match.group(0) if match else stripped.split()[0]
+                raw_url = raw_url.rstrip(".,;:!?)]}")
+                item = canonicalize_url(source_platform, raw_url)
+                if item is None:
+                    stats["invalid_lines"] += 1
+                    continue
+                if item.key in seen:
+                    stats["duplicate_ids"] += 1
+                    continue
+                seen.add(item.key)
+                grouped[source_platform].append(item)
+                stats["valid_unique"] += 1
+                stats[source_platform] += 1
+
+    ordered: list[URLItem] = []
+    while any(grouped[name] for name in selected):
+        for name in selected:
+            if grouped[name]:
+                ordered.append(grouped[name].popleft())
+    return ordered, stats
+
+
+class LocalFeatureStore:
+    """SQLite/WAL job ledger; completion is recorded only after remote upload."""
+
+    def __init__(self, database_path: Path):
+        self.path = database_path.expanduser().resolve()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._db = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA synchronous=FULL")
+        self._db.execute("PRAGMA busy_timeout=30000")
+        self._db.execute(
+            """CREATE TABLE IF NOT EXISTS feature_jobs (
+                platform TEXT NOT NULL, media_id TEXT NOT NULL,
+                canonical_url TEXT NOT NULL, status TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0, media_sha256 TEXT,
+                commit_sha TEXT, local_output_dir TEXT, files_json TEXT,
+                last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                completed_at TEXT, PRIMARY KEY(platform,media_id)
+            )"""
+        )
+        self._db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_feature_jobs_status ON feature_jobs(status)"
+        )
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS feature_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        self._db.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
+    def get_meta(self, key: str) -> str | None:
+        with self._lock:
+            row = self._db.execute("SELECT value FROM feature_meta WHERE key=?", (key,)).fetchone()
+            return str(row[0]) if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO feature_meta(key,value) VALUES(?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )
+
+    def states(self) -> dict[tuple[str, str], str]:
+        with self._lock:
+            rows = self._db.execute("SELECT platform,media_id,status FROM feature_jobs").fetchall()
+        return {(row[0], row[1]): row[2] for row in rows}
+
+    def seed_remote_completed(self, item: URLItem) -> None:
+        now = datetime.now(UTC).isoformat()
+        old_output: str | None = None
+        with self._lock:
+            row = self._db.execute(
+                "SELECT status,local_output_dir FROM feature_jobs WHERE platform=? AND media_id=?",
+                (item.platform, item.media_id),
+            ).fetchone()
+            if row and row["status"] == "pending_publish":
+                old_output = row["local_output_dir"]
+            with self._db:
+                self._db.execute(
+                    """INSERT INTO feature_jobs(
+                        platform,media_id,canonical_url,status,created_at,updated_at,completed_at
+                    ) VALUES(?,?,?,'completed',?,?,?)
+                    ON CONFLICT(platform,media_id) DO UPDATE SET
+                        status='completed',files_json=NULL,local_output_dir=NULL,last_error=NULL,
+                        updated_at=excluded.updated_at,
+                        completed_at=COALESCE(feature_jobs.completed_at,excluded.completed_at)""",
+                    (item.platform, item.media_id, item.url, now, now, now),
+                )
+        if old_output:
+            shutil.rmtree(Path(old_output), ignore_errors=True)
+            if not Path(old_output).exists():
+                self.clear_completed_output(item)
+
+    def queue(self, item: URLItem) -> None:
+        now = datetime.now(UTC).isoformat()
+        with self._lock, self._db:
+            self._db.execute(
+                """INSERT INTO feature_jobs(
+                    platform,media_id,canonical_url,status,attempts,created_at,updated_at
+                ) VALUES(?,?,?,'downloading',1,?,?)
+                ON CONFLICT(platform,media_id) DO UPDATE SET
+                    canonical_url=excluded.canonical_url,status='downloading',
+                    attempts=feature_jobs.attempts+1,last_error=NULL,updated_at=excluded.updated_at""",
+                (item.platform, item.media_id, item.url, now, now),
+            )
+
+    def set_status(self, item: URLItem, status: str, error: str | None = None) -> None:
+        now = datetime.now(UTC).isoformat()
+        with self._lock, self._db:
+            self._db.execute(
+                """UPDATE feature_jobs SET status=?,last_error=?,updated_at=?
+                WHERE platform=? AND media_id=?""",
+                (status, error, now, item.platform, item.media_id),
+            )
+
+    def set_pending_publish(
+        self, item: URLItem, media_sha256: str, output_dir: Path, files: dict[str, Path]
+    ) -> None:
+        now = datetime.now(UTC).isoformat()
+        files_json = json.dumps({remote: str(local.resolve()) for remote, local in files.items()})
+        with self._lock, self._db:
+            self._db.execute(
+                """UPDATE feature_jobs SET status='pending_publish',media_sha256=?,
+                    local_output_dir=?,files_json=?,last_error=NULL,updated_at=?
+                WHERE platform=? AND media_id=?""",
+                (media_sha256, str(output_dir.resolve()), files_json, now, item.platform, item.media_id),
+            )
+
+    def pending_publications(self) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._db.execute(
+                "SELECT * FROM feature_jobs WHERE status='pending_publish' ORDER BY updated_at"
+            ).fetchall()
+
+    def mark_completed(self, item: URLItem, commit_sha: str | None) -> None:
+        now = datetime.now(UTC).isoformat()
+        with self._lock, self._db:
+            self._db.execute(
+                """UPDATE feature_jobs SET status='completed',commit_sha=?,
+                    files_json=NULL,last_error=NULL,
+                    updated_at=?,completed_at=? WHERE platform=? AND media_id=?""",
+                (commit_sha, now, now, item.platform, item.media_id),
+            )
+
+    def completed_outputs(self) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._db.execute(
+                """SELECT platform,media_id,local_output_dir FROM feature_jobs
+                WHERE status='completed' AND local_output_dir IS NOT NULL"""
+            ).fetchall()
+
+    def clear_completed_output(self, item: URLItem) -> None:
+        with self._lock, self._db:
+            self._db.execute(
+                """UPDATE feature_jobs SET local_output_dir=NULL
+                WHERE platform=? AND media_id=? AND status='completed'""",
+                (item.platform, item.media_id),
+            )
+
+    def counts(self) -> dict[str, int]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT status,COUNT(*) FROM feature_jobs GROUP BY status"
+            ).fetchall()
+        return {str(row[0]): int(row[1]) for row in rows}
+
+
+class GitHubFeaturePublisher:
+    """Publish per-video artifacts to a private GitHub repo via the Contents API."""
+
+    def __init__(
+        self, repository: str, branch: str, prefix: str, token: str,
+        *, session: requests.Session | None = None, timeout_seconds: int = 45,
+    ):
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+            raise ValueError("destination repository must be owner/repository")
+        self.repository = repository
+        self.branch = branch
+        self.prefix = prefix.strip("/")
+        self.timeout_seconds = timeout_seconds
+        self.api = "https://api.github.com"
+        self.session = session or requests.Session()
+        self.session.headers.update({
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "ShortsLM-Local-Feature-Runner/1.0",
+        })
+        self._validate_destination()
+
+    def _url(self, suffix: str) -> str:
+        return f"{self.api}/repos/{self.repository}/{suffix.lstrip('/')}"
+
+    def _request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
+        try:
+            response = self.session.request(method, url, timeout=self.timeout_seconds, **kwargs)
+        except requests.RequestException as exc:
+            raise RuntimeError(f"GitHub {method} request failed: {type(exc).__name__}: {exc}") from exc
+        if response.status_code == 403 and response.headers.get("X-RateLimit-Remaining") == "0":
+            reset = response.headers.get("X-RateLimit-Reset", "unknown")
+            raise RuntimeError(f"GitHub API rate limit exhausted; reset epoch={reset}")
+        return response
+
+    def get_branch_head(self) -> str:
+        branch = quote(self.branch, safe="/")
+        response = self._request("GET", self._url(f"git/ref/heads/{branch}"))
+        if response.status_code == 404:
+            return ""
+        if response.status_code != 200:
+            raise RuntimeError(f"Could not read destination branch (HTTP {response.status_code}).")
+        return str(response.json().get("object", {}).get("sha", ""))
+
+    def _validate_destination(self) -> None:
+        response = self._request("GET", self._url(""))
+        if response.status_code != 200:
+            raise RuntimeError(
+                f"Cannot access destination repo {self.repository} (HTTP {response.status_code}); "
+                "check GH_TOKEN permissions."
+            )
+        metadata = response.json()
+        if metadata.get("private") is not True:
+            raise RuntimeError("Destination repository is not private; refusing to publish feature data.")
+        if not self.get_branch_head():
+            raise RuntimeError(f"Destination branch {self.branch!r} does not exist or is inaccessible.")
+
+
+    def _contents_url(self, path: str) -> str:
+        encoded = "/".join(quote(part, safe="") for part in path.split("/"))
+        return self._url(f"contents/{encoded}")
+
+    def _get_content_sha(self, path: str) -> str | None:
+        response = self._request("GET", self._contents_url(path), params={"ref": self.branch})
+        if response.status_code == 404:
+            return None
+        if response.status_code != 200:
+            raise RuntimeError(f"Could not inspect remote file {path} (HTTP {response.status_code}).")
+        return str(response.json().get("sha") or "") or None
+
+    def _put_one_file(self, path: str, local_path: Path, message: str) -> str | None:
+        raw = local_path.read_bytes()
+        if not raw:
+            raise RuntimeError(f"Refusing to upload an empty artifact: {local_path}")
+        blob_sha = self._git_blob_sha(raw)
+        body: dict[str, Any] = {
+            "message": message,
+            "content": base64.b64encode(raw).decode("ascii"),
+            "branch": self.branch,
+        }
+        url = self._contents_url(path)
+        for _attempt in range(3):
+            response = self._request("PUT", url, json=body)
+            if response.status_code in (200, 201):
+                return str(response.json().get("commit", {}).get("sha") or "") or None
+            if response.status_code in (409, 422):
+                existing_sha = self._get_content_sha(path)
+                if existing_sha == blob_sha:
+                    return None
+                if existing_sha:
+                    body["sha"] = existing_sha
+                    continue
+            detail = response.text[:700]
+            raise RuntimeError(f"GitHub rejected {path} (HTTP {response.status_code}): {detail}")
+        raise RuntimeError(f"Could not safely update {path} after concurrent remote changes.")
+
+    def publish(self, files: dict[str, Path], *, message_prefix: str) -> str | None:
+        """Publish one clip's files in one atomic Git tree/commit/ref update."""
+        if not files:
+            raise ValueError("No feature artifacts were provided.")
+        entries = []
+        for remote_path, local_path in sorted(files.items()):
+            raw = Path(local_path).read_bytes()
+            if not raw:
+                raise RuntimeError(f"Refusing to upload an empty artifact: {local_path}")
+            blob = self._request(
+                "POST",
+                self._url("git/blobs"),
+                json={"content": base64.b64encode(raw).decode("ascii"), "encoding": "base64"},
+            )
+            if blob.status_code != 201:
+                raise RuntimeError(
+                    f"Could not create Git blob for {remote_path} "
+                    f"(HTTP {blob.status_code}): {blob.text[:500]}"
+                )
+            entries.append({
+                "path": remote_path,
+                "mode": "100644",
+                "type": "blob",
+                "sha": blob.json()["sha"],
+            })
+
+        for attempt in range(3):
+            parent_sha = self.get_branch_head()
+            if not parent_sha:
+                raise RuntimeError(f"Destination branch {self.branch!r} disappeared.")
+            parent_response = self._request(
+                "GET", self._url(f"git/commits/{parent_sha}")
+            )
+            if parent_response.status_code != 200:
+                raise RuntimeError(
+                    f"Could not read destination parent commit (HTTP {parent_response.status_code})."
+                )
+            base_tree = parent_response.json()["tree"]["sha"]
+            tree_response = self._request(
+                "POST",
+                self._url("git/trees"),
+                json={"base_tree": base_tree, "tree": entries},
+            )
+            if tree_response.status_code != 201:
+                raise RuntimeError(
+                    f"Could not create feature tree (HTTP {tree_response.status_code}): "
+                    f"{tree_response.text[:500]}"
+                )
+            commit_response = self._request(
+                "POST",
+                self._url("git/commits"),
+                json={
+                    "message": message_prefix,
+                    "tree": tree_response.json()["sha"],
+                    "parents": [parent_sha],
+                },
+            )
+            if commit_response.status_code != 201:
+                raise RuntimeError(
+                    f"Could not create feature commit (HTTP {commit_response.status_code}): "
+                    f"{commit_response.text[:500]}"
+                )
+            commit_sha = str(commit_response.json()["sha"])
+            ref_response = self._request(
+                "PATCH",
+                self._url(f"git/refs/heads/{quote(self.branch, safe='/')}"),
+                json={"sha": commit_sha, "force": False},
+            )
+            if ref_response.status_code == 200:
+                return commit_sha
+            if ref_response.status_code not in {409, 422}:
+                raise RuntimeError(
+                    f"Could not advance destination branch (HTTP {ref_response.status_code}): "
+                    f"{ref_response.text[:500]}"
+                )
+            if attempt == 2:
+                raise RuntimeError("Destination branch moved repeatedly during publication.")
+        return None
+    def list_existing_feature_ids(self) -> tuple[set[tuple[str, str]], bool, str]:
+        """Seed a fresh local ledger from current remote feature JSON paths."""
+        head = self.get_branch_head()
+        if not head:
+            return set(), False, ""
+        commit_response = self._request("GET", self._url(f"git/commits/{head}"))
+        if commit_response.status_code != 200:
+            raise RuntimeError(f"Could not inspect destination commit (HTTP {commit_response.status_code}).")
+        tree_sha = str(commit_response.json().get("tree", {}).get("sha", ""))
+        tree_response = self._request(
+            "GET", self._url(f"git/trees/{tree_sha}"), params={"recursive": "1"}
+        )
+        if tree_response.status_code != 200:
+            raise RuntimeError(f"Could not inspect destination tree (HTTP {tree_response.status_code}).")
+        payload = tree_response.json()
+        existing: set[tuple[str, str]] = set()
+        # Seed deduplication from every historical v4 output version, not just
+        # the current v4.1.3 destination prefix. This prevents reprocessing the
+        # earlier Colab pilot and previously completed videos on a new laptop.
+        for entry in payload.get("tree", []):
+            path = entry.get("path", "")
+            if not path.startswith("personal_pilot/features_v4") or not path.endswith(_FEATURE_SUFFIX):
+                continue
+            relative = path[len("personal_pilot/"):].split("/")
+            if (
+                len(relative) != 3
+                or not relative[0].startswith("features_v4")
+                or relative[1] not in {"youtube", "instagram"}
+            ):
+                continue
+            existing.add((relative[1], relative[2][:-len(_FEATURE_SUFFIX)]))
+        return existing, bool(payload.get("truncated")), head
+
+    def has_feature(self, platform: str, media_id: str) -> bool:
+        # The remote inventory may be truncated on repositories with a very
+        # large tree. Fall back to per-ID reads across every known v4 prefix.
+        prefixes = [
+            "personal_pilot/features_v4",
+            "personal_pilot/features_v4_1",
+            "personal_pilot/features_v4_1_1",
+            "personal_pilot/features_v4_1_2",
+            "personal_pilot/features_v4_1_3",
+            self.prefix,
+        ]
+        for prefix in dict.fromkeys(prefixes):
+            path = f"{prefix}/{platform}/{media_id}{_FEATURE_SUFFIX}"
+            if self._get_content_sha(path) is not None:
+                return True
+        return False
+
+
+def build_upload_files(
+    item: URLItem, record: dict[str, Any], output_dir: Path, destination_prefix: str
+) -> dict[str, Path]:
+    """Prepare the feature JSON, SFDL and optional Parquet without local path leakage."""
+    artifacts = record.get("artifacts", {})
+    feature_json = Path(artifacts.get("feature_json_path", ""))
+    tier_b = Path(artifacts.get("tier_b", {}).get("path", ""))
+    if not feature_json.is_file() or not tier_b.is_file():
+        raise FileNotFoundError("Feature JSON or SFDL artifact is missing after extraction.")
+    base = f"{destination_prefix.strip('/')}/{item.platform}/{item.media_id}"
+    remotes = {
+        "feature": f"{base}{_FEATURE_SUFFIX}",
+        "tier_b": f"{base}.sfdl.json",
+    }
+    files: dict[str, Path] = {}
+    tier_a = artifacts.get("tier_a", {})
+    if tier_a.get("status") == "complete":
+        parquet_path = Path(tier_a.get("path", ""))
+        if not parquet_path.is_file():
+            raise FileNotFoundError("Tier-A Parquet is marked complete but is missing.")
+        remotes["tier_a"] = f"{base}.tier-a.parquet"
+        files[remotes["tier_a"]] = parquet_path
+
+    payload = json.loads(feature_json.read_text(encoding="utf-8"))
+    safe_artifacts = payload.get("artifacts", {})
+    if isinstance(safe_artifacts.get("tier_a"), dict):
+        safe_artifacts["tier_a"].pop("path", None)
+        if "tier_a" in remotes:
+            safe_artifacts["tier_a"]["remote_path"] = remotes["tier_a"]
+    if isinstance(safe_artifacts.get("tier_b"), dict):
+        safe_artifacts["tier_b"].pop("path", None)
+        safe_artifacts["tier_b"]["remote_path"] = remotes["tier_b"]
+    safe_artifacts.pop("feature_json_path", None)
+    safe_artifacts["feature_json_remote_path"] = remotes["feature"]
+    safe_feature = output_dir / "upload.fe-v4.json"
+    safe_feature.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    files[remotes["tier_b"]] = tier_b
+    files[remotes["feature"]] = safe_feature
+    return files
+
+
+def detect_local_devices(
+    device: str = "auto",
+    ocr_device: str = "auto",
+) -> dict[str, Any]:
+    """Verify CTranslate2/Paddle CUDA separately and protect small laptop VRAM."""
+    if device not in {"auto", "cuda", "cpu"}:
+        raise ValueError("device must be auto, cuda or cpu")
+    if ocr_device not in {"auto", "cuda", "cpu"}:
+        raise ValueError("ocr_device must be auto, cuda or cpu")
+    gpu_name = None
+    gpu_memory_mb: int | None = None
+    import shutil as _shutil
+    nvidia_smi = _shutil.which("nvidia-smi")
+    if nvidia_smi:
+        import subprocess
+        result = subprocess.run(
+            [nvidia_smi, "--query-gpu=name,memory.total", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=8, check=False,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            gpu_name = result.stdout.strip().splitlines()[0]
+            memory_match = re.search(r"(\d+)\s*MiB", gpu_name, flags=re.IGNORECASE)
+            if memory_match:
+                gpu_memory_mb = int(memory_match.group(1))
+    asr_cuda_count = 0
+    try:
+        import ctranslate2
+        asr_cuda_count = int(ctranslate2.get_cuda_device_count())
+    except Exception:
+        pass
+    ocr_cuda_count = 0
+    try:
+        import paddle
+        if paddle.is_compiled_with_cuda():
+            ocr_cuda_count = int(paddle.device.cuda.device_count())
+    except Exception:
+        pass
+    asr_device = "cpu" if device == "cpu" or asr_cuda_count < 1 else "cuda"
+    if ocr_device == "cpu":
+        ocr_prefer_gpu = False
+    elif ocr_device == "cuda":
+        ocr_prefer_gpu = ocr_cuda_count > 0
+    else:
+        # Whisper runs in an isolated process and PaddleOCR retains its predictor.
+        # On a shared laptop GPU, keep OCR on CPU whenever ASR is using CUDA;
+        # users can explicitly choose --device cpu --ocr-device cuda to reverse this.
+        ocr_prefer_gpu = ocr_cuda_count > 0 and asr_device != "cuda"
+    return {
+        "gpu_name": gpu_name,
+        "gpu_memory_mb": gpu_memory_mb,
+        "asr_cuda_count": asr_cuda_count,
+        "asr_device": asr_device,
+        "ocr_cuda_count": ocr_cuda_count,
+        "ocr_device": "cuda" if ocr_prefer_gpu else "cpu",
+        "ocr_prefer_gpu": ocr_prefer_gpu,
+    }
+
+
+def _append_jsonl(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+class LocalFeatureRunner:
+    def __init__(
+        self, *, input_dir: Path, limit: int, platform: str,
+        download_workers: int, feature_workers: int,
+        state_db: Path, work_dir: Path, destination_repo: str,
+        destination_branch: str, destination_prefix: str, token: str,
+        asr_model: str, device: str, asr_timeout_seconds: int,
+        cpu_threads: int, max_duration_seconds: float, max_file_size_mb: int,
+        ocr_max_frames: int, ocr_device: str = "auto",
+        retry_failed: bool = False,
+        instagram_session_username: str | None = None,
+        instagram_session_file: Path | None = None, dry_run: bool = False,
+    ):
+        if limit < 1 or download_workers < 1 or feature_workers < 1:
+            raise ValueError("limit and worker counts must be positive")
+        if feature_workers > 4:
+            raise ValueError("feature_workers is capped at 4 to protect local RAM/VRAM")
+        self.input_dir = input_dir
+        self.limit = limit
+        self.platform = platform
+        self.download_workers = download_workers
+        self.feature_workers = feature_workers
+        self.state_db = state_db.expanduser().resolve()
+        self.work_dir = work_dir.expanduser().resolve()
+        self.work_dir.mkdir(parents=True, exist_ok=True)
+        self.state_root = self.state_db.parent
+        self.failed_log = self.state_root / "local-feature-failures.jsonl"
+        self.destination_prefix = destination_prefix.strip("/")
+        self.asr_model = asr_model
+        self.device_option = device
+        self.asr_timeout_seconds = asr_timeout_seconds
+        self.cpu_threads = cpu_threads
+        self.max_duration_seconds = max_duration_seconds
+        self.max_file_size_mb = max_file_size_mb
+        self.ocr_max_frames = ocr_max_frames
+        self.retry_failed = retry_failed
+        self.instagram_session_username = instagram_session_username
+        self.instagram_session_file = instagram_session_file
+        self.dry_run = dry_run
+        self.store = LocalFeatureStore(self.state_db)
+        self.devices = detect_local_devices(device, ocr_device)
+        self.publisher = (
+            GitHubFeaturePublisher(destination_repo, destination_branch, self.destination_prefix, token)
+            if token else None
+        )
+        self.gpu_semaphore = Semaphore(1)
+        self.ledger = StageLedger(self.state_root / "fe_v4_stage_ledger.sqlite3")
+
+    def close(self) -> None:
+        self.store.close()
+
+    def _cleanup_completed_outputs(self) -> int:
+        """Finish local cleanup interrupted after a remote upload was confirmed."""
+        cleaned = 0
+        for row in self.store.completed_outputs():
+            item = URLItem(row["platform"], row["media_id"], "")
+            local_dir = Path(row["local_output_dir"])
+            shutil.rmtree(local_dir, ignore_errors=True)
+            if not local_dir.exists():
+                self.store.clear_completed_output(item)
+                cleaned += 1
+            else:
+                console.print(
+                    f"[yellow]Could not clean completed feature directory yet:[/yellow] {local_dir}"
+                )
+        return cleaned
+
+    def _update_remote_head(self, commit_sha: str | None) -> None:
+        """Best-effort acceleration hint; publication success is tracked separately."""
+        if self.publisher is None:
+            return
+        try:
+            head = commit_sha or self.publisher.get_branch_head()
+            if head:
+                self.store.set_meta(
+                    f"remote_head:{self.publisher.repository}:{self.publisher.branch}", head
+                )
+        except Exception as exc:
+            # Never turn a confirmed remote upload into a failed/pending local job
+            # because an optional HEAD-cache update could not be recorded.
+            console.print(
+                f"[yellow]Remote HEAD cache update deferred; next run will rescan GitHub:[/yellow] {exc}"
+            )
+
+    def _sync_remote_inventory(self) -> tuple[int, bool]:
+        assert self.publisher is not None
+        remote_head = self.publisher.get_branch_head()
+        key = f"remote_head:{self.publisher.repository}:{self.publisher.branch}"
+        if remote_head and remote_head == self.store.get_meta(key):
+            was_truncated = self.store.get_meta(f"{key}:truncated") == "1"
+            return 0, was_truncated
+        existing, truncated, scanned_head = self.publisher.list_existing_feature_ids()
+        inventory, _stats = load_url_inventory(self.input_dir, self.platform)
+        by_key = {item.key: item for item in inventory}
+        seeded = 0
+        for key_pair in existing:
+            item = by_key.get(key_pair)
+            if item:
+                self.store.seed_remote_completed(item)
+                seeded += 1
+        if scanned_head:
+            self.store.set_meta(key, scanned_head)
+        self.store.set_meta(f"{key}:truncated", "1" if truncated else "0")
+        return seeded, truncated
+
+    def _retry_pending_publications(self) -> tuple[int, int]:
+        assert self.publisher is not None
+        successes = failures = 0
+        for row in self.store.pending_publications():
+            item = URLItem(row["platform"], row["media_id"], row["canonical_url"])
+            local_dir = Path(row["local_output_dir"] or "")
+            try:
+                raw_files = json.loads(row["files_json"] or "{}")
+                files = {remote: Path(local) for remote, local in raw_files.items()}
+                if not files or any(not path.is_file() for path in files.values()):
+                    raise FileNotFoundError("A pending feature artifact is missing locally.")
+                commit_sha = self.publisher.publish(
+                    files, message_prefix=f"ShortsLM-FE v4.1.3 {item.platform}:{item.media_id}"
+                )
+                self.store.mark_completed(item, commit_sha)
+                self._update_remote_head(commit_sha)
+                shutil.rmtree(local_dir, ignore_errors=True)
+                if not local_dir.exists():
+                    self.store.clear_completed_output(item)
+                successes += 1
+                console.print(f"[green]Recovered pending upload[/green] {item.platform}:{item.media_id}")
+            except Exception as exc:
+                self.store.set_status(item, "pending_publish", f"{type(exc).__name__}: {exc}")
+                _append_jsonl(self.failed_log, {
+                    "platform": item.platform, "media_id": item.media_id, "url": item.url,
+                    "stage": "pending_publish_retry",
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "at": datetime.now(UTC).isoformat(),
+                })
+                failures += 1
+                console.print(f"[yellow]Pending upload still failing[/yellow] {item.media_id}: {exc}")
+        return successes, failures
+
+    def _download_one(self, item: URLItem) -> tuple[Path, Path]:
+        download_root = self.work_dir / "downloads"
+        download_root.mkdir(parents=True, exist_ok=True)
+        temp_dir = Path(tempfile.mkdtemp(
+            prefix=f"{item.platform}_{item.media_id}_", dir=download_root
+        ))
+        candidate = DiscoveredCandidate(
+            platform=item.platform, source_id=item.media_id, canonical_url=item.url,
+            short_format_status="unknown", status="metric_unknown",
+            metadata={
+                "source": "discovered_urls_txt",
+                "download_mode": "repository_downloader",
+                "rights_status": "not_assessed",
+            },
+        )
+        try:
+            media = download_candidate(
+                candidate, temp_dir,
+                instagram_session_username=self.instagram_session_username,
+                instagram_session_file=(
+                    str(self.instagram_session_file) if self.instagram_session_file else None
+                ),
+            )
+            media_path = Path(media).resolve(strict=True)
+            if not media_path.is_file() or media_path.stat().st_size <= 0:
+                raise DownloadError("Downloader returned an empty/missing media file.")
+            return media_path, temp_dir
+        except Exception:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            raise
+
+    def _extract_one(self, item: URLItem, media_path: Path) -> tuple[dict[str, Any], Path]:
+        output_dir = self.work_dir / "features" / item.platform / item.media_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        record = extract_v4(
+            media_path, output_dir, platform=item.platform, media_id=item.media_id,
+            ledger=self.ledger,
+            max_duration_seconds=self.max_duration_seconds,
+            max_file_size_mb=self.max_file_size_mb,
+            asr_model=self.asr_model,
+            asr_device=self.devices["asr_device"],
+            asr_compute_type="int8_float16" if self.devices["asr_device"] == "cuda" else "int8",
+            asr_timeout_seconds=self.asr_timeout_seconds,
+            asr_cpu_threads=self.cpu_threads,
+            enable_asr=True, enable_audio_analysis=True, enable_ocr=True,
+            ocr_max_frames=self.ocr_max_frames,
+            ocr_confidence_threshold=0.50,
+            ocr_prefer_gpu=self.devices["ocr_prefer_gpu"],
+            gpu_semaphore=self.gpu_semaphore,
+        )
+        return record, output_dir
+
+    def run(self) -> dict[str, Any]:
+        cleaned_after_prior_run = self._cleanup_completed_outputs()
+        if cleaned_after_prior_run:
+            console.print(
+                f"[dim]Removed {cleaned_after_prior_run:,} completed feature directories left by an interrupted cleanup.[/dim]"
+            )
+        inventory, input_stats = load_url_inventory(self.input_dir, self.platform)
+        if not inventory:
+            raise RuntimeError("No valid YouTube Shorts or Instagram Reels URLs were found.")
+        console.print(f"[bold]Input inventory:[/bold] {len(inventory):,} unique URLs")
+        console.print(
+            f"[dim]Invalid lines: {input_stats['invalid_lines']:,} | "
+            f"duplicates in source files: {input_stats['duplicate_ids']:,}[/dim]"
+        )
+        console.print(
+            f"[bold]Runtime:[/bold] {self.devices['gpu_name'] or 'NVIDIA GPU not detected'} | "
+            f"ASR={self.devices['asr_device']} | "
+            f"OCR={'cuda' if self.devices['ocr_prefer_gpu'] else 'cpu'}"
+        )
+        console.print(
+            f"[bold]Parallelism:[/bold] downloads={self.download_workers} | "
+            f"feature jobs={self.feature_workers} | GPU inference concurrency=1"
+        )
+
+        remote_seeded = 0
+        remote_tree_truncated = False
+        if self.publisher is not None:
+            remote_seeded, remote_tree_truncated = self._sync_remote_inventory()
+            if remote_seeded:
+                console.print(f"[dim]Seeded {remote_seeded:,} existing remote features into the local ledger.[/dim]")
+            if remote_tree_truncated:
+                console.print(
+                    "[yellow]GitHub truncated its repository tree response. Local SQLite will "
+                    "deduplicate future runs on this laptop; this remote scan may not include "
+                    "every old feature from a different machine.[/yellow]"
+                )
+            if self.dry_run:
+                recovered = pending_failures = 0
+            else:
+                recovered, pending_failures = self._retry_pending_publications()
+        else:
+            recovered = pending_failures = 0
+
+        current_states = self.store.states()
+        skipped_completed = sum(1 for item in inventory if current_states.get(item.key) == "completed")
+        skipped_failed = sum(
+            1 for item in inventory
+            if current_states.get(item.key) == "failed" and not self.retry_failed
+        )
+        pending_keys = {
+            (row["platform"], row["media_id"])
+            for row in self.store.pending_publications()
+        }
+        selected: list[URLItem] = []
+        for item in inventory:
+            item_status = current_states.get(item.key)
+            if item_status == "completed" or item.key in pending_keys:
+                continue
+            if item_status == "failed" and not self.retry_failed:
+                continue
+            if (
+                remote_tree_truncated
+                and self.publisher is not None
+                and len(selected) < self.limit
+                and self.publisher.has_feature(item.platform, item.media_id)
+            ):
+                self.store.seed_remote_completed(item)
+                skipped_completed += 1
+                continue
+            selected.append(item)
+            if len(selected) >= self.limit:
+                break
+
+        if self.dry_run:
+            console.print(f"[bold green]Dry run:[/bold green] next batch = {len(selected):,} uncompleted unique videos.")
+            for item in selected[:20]:
+                console.print(f"  {item.platform}: {item.media_id}  {item.url}")
+            return {
+                "inventory": len(inventory), "skipped_completed": skipped_completed,
+                "skipped_failed": skipped_failed,
+                "selected": len(selected), "dry_run": True,
+            }
+        if not selected:
+            console.print("[green]No new unique URLs remain in the source lists.[/green]")
+            return {
+                "inventory": len(inventory), "skipped_completed": skipped_completed,
+                "selected": 0, "completed_this_run": recovered,
+                "pending_publish_failures": pending_failures,
+                "failed_or_pending_this_run": pending_failures,
+            }
+
+        for item in selected:
+            self.store.queue(item)
+
+        results_queue: Queue[Any] = Queue(maxsize=max(2, self.feature_workers * 2))
+        stop_producer = Event()
+        producer_done = Event()
+
+        def download_producer() -> None:
+            try:
+                for result in iter_parallel_results(
+                    selected, self._download_one, max_workers=self.download_workers,
+                    stop_submitting=stop_producer.is_set,
+                ):
+                    results_queue.put(result)
+            finally:
+                results_queue.put(_DOWNLOAD_DONE)
+                producer_done.set()
+
+        producer = Thread(
+            target=download_producer, name="shortslm-local-download-producer", daemon=True
+        )
+        producer.start()
+        feature_pool = ThreadPoolExecutor(
+            max_workers=self.feature_workers, thread_name_prefix="shortslm-local-feature"
+        )
+        pending: dict[Future[tuple[dict[str, Any], Path]], tuple[URLItem, Path]] = {}
+        download_finished = False
+        completed_this_run = recovered
+        failures = pending_failures
+        uploaded_bytes = 0
+        started = time.monotonic()
+
+        def handle_finished(done_futures: Iterable[Future[tuple[dict[str, Any], Path]]]) -> None:
+            nonlocal completed_this_run, failures, uploaded_bytes
+            for future in done_futures:
+                item, download_dir = pending.pop(future)
+                try:
+                    record, output_dir = future.result()
+                    # Feature extraction has finished; the MP4 is no longer needed.
+                    shutil.rmtree(download_dir, ignore_errors=True)
+                    files = build_upload_files(item, record, output_dir, self.destination_prefix)
+                    self.store.set_pending_publish(item, str(record["media"]["sha256"]), output_dir, files)
+                    try:
+                        commit_sha = self.publisher.publish(
+                            files, message_prefix=f"ShortsLM-FE v4.1.3 {item.platform}:{item.media_id}"
+                        )
+                    except Exception as exc:
+                        self.store.set_status(item, "pending_publish", f"{type(exc).__name__}: {exc}")
+                        _append_jsonl(self.failed_log, {
+                            "platform": item.platform, "media_id": item.media_id, "url": item.url,
+                            "stage": "publish", "error": f"{type(exc).__name__}: {exc}",
+                            "at": datetime.now(UTC).isoformat(),
+                        })
+                        failures += 1
+                        console.print(f"[yellow]UPLOAD PENDING[/yellow] {item.media_id} — {exc}")
+                        continue
+                    self.store.mark_completed(item, commit_sha)
+                    self._update_remote_head(commit_sha)
+                    uploaded_bytes += sum(Path(path).stat().st_size for path in files.values())
+                    shutil.rmtree(output_dir, ignore_errors=True)
+                    if not output_dir.exists():
+                        self.store.clear_completed_output(item)
+                    feature_values = record.get("features", {})
+
+                    def _value(name: str, values: dict[str, Any] = feature_values) -> Any:
+                        value = values.get(name)
+                        return value.get("value") if isinstance(value, dict) else value
+
+                    console.print(
+                        f"[green]PUBLISHED + CLEANED[/green] {item.platform}:{item.media_id} "
+                        f"| ASR={record['modalities'].get('asr', {}).get('engine')} "
+                        f"(segments={_value('speech_segment_count')}) "
+                        f"| OCR={record['modalities'].get('ocr', {}).get('engine')} "
+                        f"(accepted/raw={_value('ocr_accepted_count')}/{_value('ocr_span_count')}, "
+                        f"review={_value('ocr_review_count')}, "
+                        f"frame_coverage={_value('ocr_frame_text_coverage')}) "
+                        f"| elapsed={record.get('provenance', {}).get('elapsed_ms', 0)/1000:.1f}s "
+                        f"| readiness={record.get('training_readiness', 'NOT_READY')} "
+                        f"| commit={commit_sha or 'already present'}"
+                    )
+                    completed_this_run += 1
+                except Exception as exc:
+                    self.store.set_status(item, "failed", f"{type(exc).__name__}: {exc}")
+                    _append_jsonl(self.failed_log, {
+                        "platform": item.platform, "media_id": item.media_id, "url": item.url,
+                        "stage": "feature_extraction",
+                        "error": f"{type(exc).__name__}: {exc}",
+                        "at": datetime.now(UTC).isoformat(),
+                    })
+                    failures += 1
+                    console.print(f"[red]FEATURE FAILED[/red] {item.media_id} — {exc}")
+                    shutil.rmtree(download_dir, ignore_errors=True)
+
+        try:
+            with feature_pool:
+                while not download_finished or pending:
+                    if len(pending) >= self.feature_workers:
+                        done, _ = wait(tuple(pending), return_when=FIRST_COMPLETED, timeout=0.35)
+                        if done:
+                            handle_finished(done)
+                        continue
+                    try:
+                        result = results_queue.get(timeout=0.4 if pending else 1.0)
+                    except Empty:
+                        if pending:
+                            done, _ = wait(tuple(pending), return_when=FIRST_COMPLETED, timeout=0.35)
+                            if done:
+                                handle_finished(done)
+                        elif not producer.is_alive() or producer_done.is_set():
+                            download_finished = True
+                        continue
+                    if result is _DOWNLOAD_DONE:
+                        download_finished = True
+                        continue
+                    item, downloaded, error = result
+                    if error is not None:
+                        self.store.set_status(item, "failed", f"{type(error).__name__}: {error}")
+                        _append_jsonl(self.failed_log, {
+                            "platform": item.platform, "media_id": item.media_id, "url": item.url,
+                            "stage": "download", "error": f"{type(error).__name__}: {error}",
+                            "at": datetime.now(UTC).isoformat(),
+                        })
+                        failures += 1
+                        console.print(f"[red]DOWNLOAD FAILED[/red] {item.media_id} — {error}")
+                        continue
+                    media_path, download_dir = downloaded
+                    self.store.set_status(item, "extracting")
+                    future = feature_pool.submit(self._extract_one, item, media_path)
+                    pending[future] = (item, download_dir)
+        except KeyboardInterrupt:
+            stop_producer.set()
+            console.print("[yellow]Interrupted. Stopping new downloads and checkpointing completed feature jobs.[/yellow]")
+            raise
+        finally:
+            stop_producer.set()
+            while pending:
+                done, _ = wait(tuple(pending), return_when=FIRST_COMPLETED)
+                handle_finished(done)
+            while producer.is_alive():
+                try:
+                    result = results_queue.get(timeout=0.5)
+                except Empty:
+                    continue
+                if result is _DOWNLOAD_DONE:
+                    break
+                _item, downloaded, error = result
+                if error is None:
+                    _media, download_dir = downloaded
+                    shutil.rmtree(download_dir, ignore_errors=True)
+            producer.join()
+            while not results_queue.empty():
+                result = results_queue.get_nowait()
+                if result is _DOWNLOAD_DONE:
+                    continue
+                _item, downloaded, error = result
+                if error is None:
+                    _media, download_dir = downloaded
+                    shutil.rmtree(download_dir, ignore_errors=True)
+
+        elapsed = time.monotonic() - started
+        report = {
+            "schema_version": "shortslm.local-feature-run.v1",
+            "pipeline_version": "4.1.3",
+            "input_dir": str(self.input_dir.resolve()),
+            "destination_repo": self.publisher.repository,
+            "destination_branch": self.publisher.branch,
+            "destination_prefix": self.destination_prefix,
+            "inventory_unique": len(inventory),
+            "skipped_completed_at_start": skipped_completed,
+            "selected_this_run": len(selected),
+            "completed_this_run": completed_this_run,
+            "failed_or_pending_this_run": failures,
+            "download_workers": self.download_workers,
+            "feature_workers": self.feature_workers,
+            "devices": self.devices,
+            "elapsed_seconds": round(elapsed, 2),
+            "new_videos_published": max(0, completed_this_run - recovered),
+            "videos_per_hour": round(max(0, completed_this_run - recovered) / (elapsed / 3600), 2) if elapsed > 0 else 0.0,
+            "average_seconds_per_selected_video": round(elapsed / max(1, len(selected)), 2),
+            "uploaded_artifact_bytes": uploaded_bytes,
+            "state_database": str(self.state_db),
+            "work_directory": str(self.work_dir),
+            "completed_totals": self.store.counts(),
+            "generated_at": datetime.now(UTC).isoformat(),
+        }
+        reports_dir = self.state_root / "reports"
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        report_path = reports_dir / f"local-feature-run-{datetime.now(UTC).strftime('%Y%m%dT%H%M%S')}.json"
+        report_path.write_text(
+            json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        table = Table(title="ShortsLM local feature run")
+        table.add_column("Metric")
+        table.add_column("Value", justify="right")
+        for label, value in [
+            ("URLs in source lists", f"{len(inventory):,}"),
+            ("Previously completed/skipped", f"{skipped_completed:,}"),
+            ("Previously failed/skipped", f"{skipped_failed:,}"),
+            ("Selected this run", f"{len(selected):,}"),
+            ("Published this run", f"{completed_this_run:,}"),
+            ("Failures/pending uploads", f"{failures:,}"),
+            ("Elapsed", f"{elapsed/60:.1f} min"),
+            ("Throughput", f"{report['videos_per_hour']:.1f} videos/hour"),
+        ]:
+            table.add_row(label, value)
+        console.print(table)
+        console.print(f"[dim]Run report: {report_path}[/dim]")
+        console.print(f"[dim]Persistent dedup ledger: {self.state_db}[/dim]")
+        return report
+
+
+@features_app.command("run")
+def run_local_features(
+    input_dir: Path = typer.Option(Path("data/discovered_urls"), "--input-dir", exists=True, file_okay=False),
+    limit: int = typer.Option(1000, "--limit", min=1, max=100000),
+    platform: Literal["all", "instagram", "youtube"] = typer.Option("all", "--platform"),
+    download_workers: int = typer.Option(4, "--download-workers", min=1, max=16),
+    feature_workers: int = typer.Option(2, "--feature-workers", min=1, max=4),
+    state_db: Path = typer.Option(Path(".shortslm/local_features_v4_1_3.sqlite3"), "--state-db"),
+    work_dir: Path = typer.Option(Path(".shortslm/local_feature_work"), "--work-dir"),
+    destination_repo: str = typer.Option(_DEFAULT_DESTINATION_REPO, "--destination-repo"),
+    destination_branch: str = typer.Option("main", "--destination-branch"),
+    destination_prefix: str = typer.Option(_DEFAULT_DESTINATION_PREFIX, "--destination-prefix"),
+    token_env: str = typer.Option("GH_TOKEN", "--token-env"),
+    asr_model: str = typer.Option("large-v3-turbo", "--asr-model"),
+    device: Literal["auto", "cuda", "cpu"] = typer.Option("auto", "--device"),
+    asr_timeout_seconds: int = typer.Option(300, "--asr-timeout-seconds", min=30, max=3600),
+    cpu_threads: int = typer.Option(2, "--cpu-threads", min=1, max=16),
+    max_duration_seconds: float = typer.Option(180.0, "--max-duration-seconds", min=1.0, max=1800.0),
+    max_file_size_mb: int = typer.Option(1000, "--max-file-size-mb", min=1, max=10000),
+    ocr_max_frames: int = typer.Option(12, "--ocr-max-frames", min=1, max=48),
+    ocr_device: Literal["auto", "cuda", "cpu"] = typer.Option(
+        "auto", "--ocr-device",
+        help="auto uses CPU OCR on low-VRAM cards while ASR uses CUDA; cuda is an explicit override.",
+    ),
+    instagram_session_username: str | None = typer.Option(None, "--instagram-session-username"),
+    instagram_session_file: Path | None = typer.Option(None, "--instagram-session-file"),
+    retry_failed: bool = typer.Option(
+        False, "--retry-failed",
+        help="Include URLs previously marked failed in the next batch.",
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run"),
+) -> None:
+    """Process the next N unique URLs, publish each clip, then clean local media/features."""
+    token = os.environ.get(token_env)
+    if not dry_run and not token:
+        console.print(
+            f"[red]Missing GitHub token.[/red] Set {token_env} in PowerShell. "
+            "It must have Contents: read/write access to the private destination repository."
+        )
+        raise typer.Exit(code=2)
+    for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        os.environ.setdefault(key, "1")
+    runner = LocalFeatureRunner(
+        input_dir=input_dir, limit=limit, platform=platform,
+        download_workers=download_workers, feature_workers=feature_workers,
+        state_db=state_db, work_dir=work_dir,
+        destination_repo=destination_repo, destination_branch=destination_branch,
+        destination_prefix=destination_prefix, token=token or "",
+        asr_model=asr_model, device=device,
+        asr_timeout_seconds=asr_timeout_seconds, cpu_threads=cpu_threads,
+        max_duration_seconds=max_duration_seconds, max_file_size_mb=max_file_size_mb,
+        ocr_max_frames=ocr_max_frames,
+        ocr_device=ocr_device,
+        retry_failed=retry_failed,
+        instagram_session_username=instagram_session_username,
+        instagram_session_file=instagram_session_file, dry_run=dry_run,
+    )
+    try:
+        report = runner.run()
+    except (OSError, ValueError, RuntimeError, requests.RequestException) as exc:
+        console.print(f"[bold red]Local feature pipeline failed:[/bold red] {type(exc).__name__}: {exc}")
+        raise typer.Exit(code=2) from exc
+    finally:
+        runner.close()
+    if report.get("failed_or_pending_this_run", 0):
+        raise typer.Exit(code=1)
+
+
+@features_app.command("status")
+def local_feature_status(
+    state_db: Path = typer.Option(Path(".shortslm/local_features_v4_1_3.sqlite3"), "--state-db"),
+) -> None:
+    """Show local completion and pending-upload counts."""
+    store = LocalFeatureStore(state_db)
+    try:
+        table = Table(title="ShortsLM local feature ledger")
+        table.add_column("Status")
+        table.add_column("Videos", justify="right")
+        for status, count in sorted(store.counts().items()):
+            table.add_row(status, f"{count:,}")
+        console.print(table)
+        console.print(f"[dim]Database: {state_db.expanduser().resolve()}[/dim]")
+    finally:
+        store.close()
