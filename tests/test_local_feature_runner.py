@@ -15,6 +15,7 @@ from shorts_intelligence.fe_v4.local_runner import (
     canonicalize_url,
     detect_local_devices,
     load_url_inventory,
+    _resolve_github_token,
 )
 
 
@@ -249,7 +250,7 @@ def test_gpu_device_roles_can_be_explicitly_swapped(monkeypatch):
 def test_local_cli_feature_commands_are_registered():
     root_command = get_command(app)
     features_command = root_command.commands["features"]
-    assert set(features_command.commands) >= {"run", "status"}
+    assert set(features_command.commands) >= {"run", "status", "check-destination"}
 
     run_command = features_command.commands["run"]
     option_names = {
@@ -260,3 +261,48 @@ def test_local_cli_feature_commands_are_registered():
     assert "--destination-repo" in option_names
     assert "--input-dir" in option_names
     assert "--limit" in option_names
+    assert "--github-token" in option_names
+
+    destination_command = features_command.commands["check-destination"]
+    destination_options = {
+        option
+        for parameter in destination_command.params
+        for option in getattr(parameter, "opts", [])
+    }
+    assert "--github-token" in destination_options
+
+
+def test_explicit_github_token_overrides_environment(monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "old-or-invalid-token")
+    assert _resolve_github_token("new-token", "GH_TOKEN") == "new-token"
+    assert _resolve_github_token(None, "GH_TOKEN") == "old-or-invalid-token"
+
+
+def test_github_token_resolution_trims_whitespace(monkeypatch):
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    assert _resolve_github_token("  pasted-token  ", "GH_TOKEN") == "pasted-token"
+
+
+def test_publisher_explains_private_repository_404_without_downloads():
+    class NotFoundSession(FakeGitHubSession):
+        def request(self, method, url, **kwargs):
+            self.calls.append((method, url, kwargs))
+            if method == "GET" and url.endswith("/repos/Arhanpg/ShortsLM-Personal-Features/"):
+                return FakeResponse(404, {"message": "Not Found"})
+            raise AssertionError("Validation must stop before branch access.")
+
+    try:
+        GitHubFeaturePublisher(
+            "Arhanpg/ShortsLM-Personal-Features",
+            "main",
+            "personal_pilot/features_v4_1_3",
+            "token-without-repo-access",
+            session=NotFoundSession(),
+        )
+    except RuntimeError as exc:
+        message = str(exc)
+        assert "HTTP 404" in message
+        assert "Contents: Read and write" in message
+        assert "No videos were downloaded" in message
+    else:
+        raise AssertionError("Publisher must reject inaccessible private destinations.")
