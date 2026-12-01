@@ -61,3 +61,110 @@ def test_paddleocr_v3_disables_onednn_for_cpu(monkeypatch):
     assert spans[0].accepted_candidate is True
     assert spans[0].bbox_normalized_xyxy == [1 / 128, 2 / 64, 30 / 128, 20 / 64]
     assert spans[0].track_id == "ocr_00000"
+
+
+def test_paddleocr_v3_batches_frames_and_reuses_engine(monkeypatch):
+    from shorts_intelligence.telemetry import ocr as ocr_module
+
+    constructor_calls = []
+    prediction_batches = []
+
+    class FakePaddleOCR:
+        def __init__(self, **kwargs):
+            constructor_calls.append(kwargs)
+
+        def predict(self, images, batch_size=1):
+            prediction_batches.append((len(images), batch_size))
+            return [
+                SimpleNamespace(json={
+                    "res": {
+                        "rec_texts": [f"FRAME {index}"],
+                        "rec_scores": [0.99],
+                        "rec_boxes": [[10, 10, 70, 35]],
+                    }
+                })
+                for index, _image in enumerate(images)
+            ]
+
+    fake_paddle = ModuleType("paddle")
+    fake_paddle.is_compiled_with_cuda = lambda: False
+    fake_paddleocr = ModuleType("paddleocr")
+    fake_paddleocr.PaddleOCR = FakePaddleOCR
+    monkeypatch.setitem(sys.modules, "paddle", fake_paddle)
+    monkeypatch.setitem(sys.modules, "paddleocr", fake_paddleocr)
+    ocr_module._ENGINE_LOCAL.engines = {}
+
+    frames = [
+        (
+            FrameEvidence(
+                timestamp_seconds=float(index),
+                frame_index=index,
+                reason=["uniform_sample"],
+                motion_score=0.0,
+            ),
+            np.zeros((64, 128, 3), dtype=np.uint8),
+        )
+        for index in range(2)
+    ]
+
+    for _ in range(2):
+        spans, engine = run_ocr(
+            frames,
+            max_frames=2,
+            prefer_gpu=False,
+            language="en",
+        )
+        assert len(spans) == 2
+        assert engine == "paddleocr-3-cpu"
+
+    assert len(constructor_calls) == 1
+    assert prediction_batches == [(2, 2), (2, 2)]
+
+
+def test_ocr_duplicate_quality_flags_and_temporal_tracking():
+    from shorts_intelligence.telemetry.ocr import _enrich_ocr_spans
+
+    frames = [
+        (
+            FrameEvidence(
+                timestamp_seconds=0.0,
+                frame_index=0,
+                reason=["uniform_sample"],
+                motion_score=0.0,
+            ),
+            np.zeros((100, 200, 3), dtype=np.uint8),
+        ),
+        (
+            FrameEvidence(
+                timestamp_seconds=1.5,
+                frame_index=1,
+                reason=["uniform_sample"],
+                motion_score=0.0,
+            ),
+            np.zeros((100, 200, 3), dtype=np.uint8),
+        ),
+    ]
+    base = OCRSpan(
+        timestamp_seconds=0.0,
+        text="SHORTSLM",
+        confidence=0.99,
+        bbox_xyxy=[20, 20, 120, 50],
+        engine="paddleocr-3-cpu",
+        frame_index=0,
+    )
+    duplicate = base.model_copy(update={"text": "SHORTSLM"})
+    repeated = base.model_copy(update={
+        "timestamp_seconds": 1.5,
+        "frame_index": 1,
+    })
+    enriched = _enrich_ocr_spans(
+        [base, duplicate, repeated], frames, confidence_threshold=0.5
+    )
+
+    assert len(enriched) == 3  # Raw evidence is preserved.
+    assert enriched[0].accepted_candidate is True
+    assert enriched[1].accepted_candidate is False
+    assert "overlapping_same_frame_duplicate" in enriched[1].quality_flags
+    assert enriched[0].track_id == enriched[2].track_id
+    assert enriched[2].track_start_seconds == 0.0
+    assert enriched[2].track_end_seconds == 1.5
