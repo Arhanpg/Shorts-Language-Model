@@ -8,8 +8,8 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
-from threading import Lock
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from shorts_intelligence.media.extract import extract_audio_wav
