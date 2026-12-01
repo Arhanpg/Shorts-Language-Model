@@ -104,3 +104,37 @@ def test_youtube_429_is_promoted_to_platform_rate_limit(monkeypatch, tmp_path):
 
     with pytest.raises(downloader.RateLimitError):
         downloader.download_candidate(candidate, tmp_path)
+
+
+def test_instagram_429_becomes_rate_limit_without_extractor_fallback(monkeypatch, tmp_path):
+    from shorts_intelligence.discovery import downloader
+
+    candidate = DiscoveredCandidate(
+        platform="instagram",
+        source_id="Instagram429",
+        canonical_url="https://www.instagram.com/reel/Instagram429/",
+        short_format_status="confirmed",
+    )
+
+    class FakeLoader:
+        def __init__(self, **_kwargs):
+            self.context = object()
+
+    class FakePost:
+        @staticmethod
+        def from_shortcode(_context, _shortcode):
+            raise RuntimeError("HTTP Error 429: Too Many Requests")
+
+    fake_instaloader = ModuleType("instaloader")
+    fake_instaloader.Instaloader = FakeLoader
+    fake_instaloader.Post = FakePost
+    monkeypatch.setitem(sys.modules, "instaloader", fake_instaloader)
+
+    def fallback_must_not_run(*_args, **_kwargs):
+        pytest.fail("A rate-limited Instagram request must not trigger extractor fallbacks")
+
+    monkeypatch.setattr(downloader, "_download_with_ytdlp", fallback_must_not_run)
+    monkeypatch.setattr(downloader, "_download_gallery_dl", fallback_must_not_run)
+
+    with pytest.raises(downloader.RateLimitError):
+        downloader.download_candidate(candidate, tmp_path)
