@@ -161,6 +161,6 @@ Persistent (small) files:
 - .shortslm/local-feature-failures.jsonl — failed URL and error summaries.
 - .shortslm/reports/ — local run summaries.
 
-For each successfully uploaded video, its MP4 temporary directory and feature output directory are removed. When an upload fails after extraction, the MP4 is still removed and the feature directory stays locally as a retry queue. At the beginning of the next run, pending uploads are retried before selecting new URLs. The local feature directory is removed after the remote publication succeeds.
+For each successfully uploaded video, its MP4 temporary directory and feature output directory are removed. When an upload fails after extraction, the MP4 is still removed and the feature directory stays locally as a retry queue. At the beginning of the next run, pending uploads are retried before selecting new URLs. The local feature directory is removed after the remote publication succeeds. A completed job temporarily retains its local-output path in SQLite until cleanup is verified; if the laptop loses power between the GitHub commit and local deletion, the next run removes that completed directory before processing new URLs.
 
 The runner never deletes or modifies the original source URL text files.
