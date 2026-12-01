@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
-from shorts_intelligence.discovery.downloader import _download_instagram, _download_with_ytdlp
+from shorts_intelligence.discovery.downloader import (\n    _download_instagram,\n    _download_with_ytdlp,\n    _safe_attribute,\n)
 from shorts_intelligence.discovery.models import DiscoveredCandidate
 
 
@@ -157,3 +157,22 @@ def test_instaloader_preserves_native_caption_metric_and_extractor_metadata(
     assert candidate.metadata["platform_metadata"]["accessibility_caption"] == (
         "A person demonstrates a product"
     )
+
+
+def test_unavailable_optional_instagram_metadata_is_recorded_not_fatal():
+    candidate = DiscoveredCandidate(
+        platform="instagram",
+        source_id="ABCde12345",
+        canonical_url="https://www.instagram.com/reel/ABCde12345/",
+        short_format_status="confirmed",
+    )
+
+    class PartialPost:
+        @property
+        def likes(self):
+            raise RuntimeError("likes unavailable in this response")
+
+    assert _safe_attribute(PartialPost(), "likes", candidate=candidate) is None
+    assert candidate.metadata["metadata_warnings"] == [
+        "Optional Instaloader field likes unavailable: RuntimeError."
+    ]
