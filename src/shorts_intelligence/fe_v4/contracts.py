@@ -38,7 +38,7 @@ class Event:
     confidence: float
     payload: dict[str, Any] = field(default_factory=dict)
     extractor: str = "shortslm-fe-v4"
-    extractor_revision: str = "4.0.0"
+    extractor_revision: str = "4.1.0"
 
 
 @dataclass(slots=True)

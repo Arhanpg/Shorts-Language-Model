@@ -125,6 +125,8 @@ def run_ocr(
     max_frames: int = 12,
     prefer_gpu: bool = True,
     confidence_threshold: float = 0.50,
+    language: str | None = None,
+    ocr_version: str | None = None,
 ) -> tuple[list[OCRSpan], str]:
     """OCR selected frames, preferring CUDA when PaddlePaddle has GPU support."""
     if not frames:
@@ -182,41 +184,42 @@ def run_ocr(
         chosen_map.values(), key=lambda item: item[0].timestamp_seconds
     )[:max_frames]
 
-    try:
-        from vidtrace.vision.ocr import PaddleOCREngine
-
-        engine = PaddleOCREngine(prefer_gpu=prefer_gpu)
-        spans: list[OCRSpan] = []
+    if language is None and ocr_version is None:
         try:
-            for evidence, image in chosen:
-                boxes, _variant = engine.run(image)
-                for box in boxes:
-                    text = str(box.text).strip()
-                    if not text:
-                        continue
-                    spans.append(OCRSpan(
-                        timestamp_seconds=evidence.timestamp_seconds,
-                        text=text,
-                        confidence=min(1.0, max(0.0, float(box.confidence))),
-                        bbox_xyxy=[
-                            int(box.x1), int(box.y1), int(box.x2), int(box.y2)
-                        ],
-                        engine="vidtrace-paddleocr",
-                        frame_index=evidence.frame_index,
-                    ))
-            actual_device = str(getattr(engine, "device", "unknown")).replace(":", "-")
-            return _enrich_ocr_spans(spans, chosen, confidence_threshold), f"vidtrace-paddleocr-{actual_device}"
-        finally:
-            close = getattr(engine, "close", None)
-            if callable(close):
-                close()
-    except ImportError:
-        pass
-    except Exception as exc:
-        raise OCRError(
-            f"VidTrace PaddleOCR adapter failed: {type(exc).__name__}: {exc}"
-        ) from exc
-
+            from vidtrace.vision.ocr import PaddleOCREngine
+    
+            engine = PaddleOCREngine(prefer_gpu=prefer_gpu)
+            spans: list[OCRSpan] = []
+            try:
+                for evidence, image in chosen:
+                    boxes, _variant = engine.run(image)
+                    for box in boxes:
+                        text = str(box.text).strip()
+                        if not text:
+                            continue
+                        spans.append(OCRSpan(
+                            timestamp_seconds=evidence.timestamp_seconds,
+                            text=text,
+                            confidence=min(1.0, max(0.0, float(box.confidence))),
+                            bbox_xyxy=[
+                                int(box.x1), int(box.y1), int(box.x2), int(box.y2)
+                            ],
+                            engine="vidtrace-paddleocr",
+                            frame_index=evidence.frame_index,
+                        ))
+                actual_device = str(getattr(engine, "device", "unknown")).replace(":", "-")
+                return _enrich_ocr_spans(spans, chosen, confidence_threshold), f"vidtrace-paddleocr-{actual_device}"
+            finally:
+                close = getattr(engine, "close", None)
+                if callable(close):
+                    close()
+        except ImportError:
+            pass
+        except Exception as exc:
+            raise OCRError(
+                f"VidTrace PaddleOCR adapter failed: {type(exc).__name__}: {exc}"
+            ) from exc
+    
     try:
         from paddleocr import PaddleOCR
     except ImportError as exc:
@@ -226,19 +229,22 @@ def run_ocr(
         ) from exc
 
     try:
-        engine: Any = PaddleOCR(
-            use_doc_orientation_classify=False,
-            use_doc_unwarping=False,
-            use_textline_orientation=False,
-            device="gpu:0" if prefer_gpu and paddle_cuda_available else "cpu",
-            # The Colab traceback fails inside the oneDNN/PIR CPU executor.
-            # Disable MKL-DNN so PaddleOCR does not select that execution path.
-            enable_mkldnn=False,
-        )
+        constructor_options: dict[str, Any] = {
+            "use_doc_orientation_classify": False,
+            "use_doc_unwarping": False,
+            "use_textline_orientation": False,
+            "device": "gpu:0" if prefer_gpu and paddle_cuda_available else "cpu",
+            "lang": language or "en",
+            # Disable MKL-DNN to avoid the previously observed oneDNN/PIR CPU path.
+            "enable_mkldnn": False,
+        }
+        if ocr_version:
+            constructor_options["ocr_version"] = ocr_version
+        engine: Any = PaddleOCR(**constructor_options)
         version = "paddleocr-3"
     except TypeError:
         engine = PaddleOCR(
-            use_angle_cls=True, lang="en", show_log=False,
+            use_angle_cls=True, lang=language or "en", show_log=False,
             use_gpu=prefer_gpu and paddle_cuda_available
         )
         version = "paddleocr-2"

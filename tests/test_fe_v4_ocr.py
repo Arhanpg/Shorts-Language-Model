@@ -1,0 +1,80 @@
+from __future__ import annotations
+
+import numpy as np
+
+from shorts_intelligence.fe_v4 import ocr as ocr_module
+from shorts_intelligence.schemas import OCRSpan
+
+
+class FakeCapture:
+    def __init__(self, _path):
+        self.position_ms = 0.0
+        self.released = False
+
+    def isOpened(self):
+        return True
+
+    def get(self, prop):
+        if prop == ocr_module.cv2.CAP_PROP_FPS:
+            return 30.0
+        return 0.0
+
+    def set(self, prop, value):
+        if prop == ocr_module.cv2.CAP_PROP_POS_MSEC:
+            self.position_ms = float(value)
+        return True
+
+    def read(self):
+        return True, np.zeros((100, 200, 3), dtype=np.uint8)
+
+    def release(self):
+        self.released = True
+
+
+def test_extract_ocr_features_samples_frames_and_aggregates(monkeypatch, tmp_path):
+    capture = FakeCapture("sample.mp4")
+    monkeypatch.setattr(ocr_module.cv2, "VideoCapture", lambda _path: capture)
+    captured = {}
+
+    def fake_run_ocr(frames, **kwargs):
+        captured["frames"] = frames
+        captured["kwargs"] = kwargs
+        return [
+            OCRSpan(
+                timestamp_seconds=frames[0][0].timestamp_seconds,
+                text="HELLO SHORTS",
+                text_normalized="HELLO SHORTS",
+                script="Latn",
+                confidence=0.97,
+                bbox_xyxy=[10, 10, 110, 40],
+                bbox_normalized_xyxy=[0.05, 0.10, 0.55, 0.40],
+                track_id="ocr_00000",
+                quality_status="accepted_candidate",
+                accepted_candidate=True,
+                engine="paddleocr-3-cpu",
+                frame_index=frames[0][0].frame_index,
+            )
+        ], "paddleocr-3-cpu"
+
+    monkeypatch.setattr(ocr_module, "run_ocr", fake_run_ocr)
+    result = ocr_module.extract_ocr_features(
+        tmp_path / "sample.mp4", 8.0, max_frames=4, source_language="Hindi"
+    )
+
+    assert capture.released is True
+    assert len(captured["frames"]) == 4
+    assert any("hook_window" in frame[0].reason for frame in captured["frames"])
+    assert captured["kwargs"]["language"] == "hi"
+    assert captured["kwargs"]["ocr_version"] == "PP-OCRv5"
+    assert result["status"] == "complete"
+    assert result["accepted_count"] == 1
+    assert result["track_count"] == 1
+    assert result["text_char_count"] == len("HELLO SHORTS")
+    assert result["bbox_area_ratio"] > 0
+
+
+def test_unknown_ocr_language_is_explicit_fallback():
+    language, version, note = ocr_module.resolve_ocr_language("Gujarati")
+    assert language == "en"
+    assert version is None
+    assert "Gujarati" in note
