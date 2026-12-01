@@ -68,3 +68,17 @@ def test_instagram_access_and_transport_failures_are_classified_for_fast_stop():
     # project's yt-dlp and gallery-dl fallback attempts.
     assert not _is_access_or_transport_failure(RuntimeError("Login required"))
     assert not _is_access_or_transport_failure(RuntimeError("unsupported media format"))
+
+
+
+def test_rate_limit_classifier_and_error_type_are_specific():
+    from shorts_intelligence.discovery.downloader import (
+        RateLimitError,
+        _is_rate_limit_failure,
+    )
+
+    assert issubclass(RateLimitError, RuntimeError)
+    assert _is_rate_limit_failure(RuntimeError("HTTP Error 429: Too Many Requests"))
+    assert _is_rate_limit_failure(RuntimeError("rate limit exceeded"))
+    assert not _is_rate_limit_failure(RuntimeError("HTTP Error 403: Forbidden"))
+    assert not _is_rate_limit_failure(RuntimeError("unsupported media format"))
