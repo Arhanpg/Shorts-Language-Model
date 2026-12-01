@@ -355,16 +355,50 @@ class GitHubFeaturePublisher:
 
     def _validate_destination(self) -> None:
         response = self._request("GET", self._url(""))
+        if response.status_code == 401:
+            raise RuntimeError(
+                "GitHub rejected the supplied token (HTTP 401). It may be expired, revoked, "
+                "malformed, or copied with extra whitespace. Create a new fine-grained token "
+                "and pass it using --github-token."
+            )
+        if response.status_code == 404:
+            raise RuntimeError(
+                f"GitHub returned HTTP 404 for {self.repository}. GitHub deliberately hides "
+                "private repositories from tokens that cannot access them. Verify the exact "
+                "owner/repository name and create a fine-grained token whose Repository access "
+                "includes ShortsLM-Personal-Features and whose repository permissions include "
+                "Contents: Read and write. Metadata: Read is required by GitHub. If the token "
+                "belongs to an organization, check whether organization approval/SSO is required. "
+                "No videos were downloaded."
+            )
+        if response.status_code == 403:
+            try:
+                message = str(response.json().get("message", "")).strip()
+            except (ValueError, AttributeError):
+                message = ""
+            raise RuntimeError(
+                "GitHub denied access to the destination repository (HTTP 403). Check fine-grained "
+                "token repository selection, Contents: Read and write, organization approval/SSO, "
+                f"and rate limits. GitHub message: {message or 'not provided'}. No videos were downloaded."
+            )
         if response.status_code != 200:
             raise RuntimeError(
-                f"Cannot access destination repo {self.repository} (HTTP {response.status_code}); "
-                "check GH_TOKEN permissions."
+                f"GitHub repository validation failed with HTTP {response.status_code}. "
+                "Check network connectivity and GitHub availability. No videos were downloaded."
             )
-        metadata = response.json()
+        try:
+            metadata = response.json()
+        except ValueError as exc:
+            raise RuntimeError("GitHub returned an invalid repository metadata response.") from exc
         if metadata.get("private") is not True:
-            raise RuntimeError("Destination repository is not private; refusing to publish feature data.")
+            raise RuntimeError(
+                "Destination repository is not private; refusing to publish feature data."
+            )
         if not self.get_branch_head():
-            raise RuntimeError(f"Destination branch {self.branch!r} does not exist or is inaccessible.")
+            raise RuntimeError(
+                f"Destination branch {self.branch!r} does not exist or is not readable. "
+                "Check the branch name and token permissions. No videos were downloaded."
+            )
 
 
     def _contents_url(self, path: str) -> str:
@@ -682,12 +716,15 @@ class LocalFeatureRunner:
         self.instagram_session_username = instagram_session_username
         self.instagram_session_file = instagram_session_file
         self.dry_run = dry_run
-        self.store = LocalFeatureStore(self.state_db)
         self.devices = detect_local_devices(device, ocr_device)
+        # Validate remote access before opening persistent SQLite resources.
         self.publisher = (
-            GitHubFeaturePublisher(destination_repo, destination_branch, self.destination_prefix, token)
+            GitHubFeaturePublisher(
+                destination_repo, destination_branch, self.destination_prefix, token
+            )
             if token else None
         )
+        self.store = LocalFeatureStore(self.state_db)
         self.gpu_semaphore = Semaphore(1)
         self.ledger = StageLedger(self.state_root / "fe_v4_stage_ledger.sqlite3")
 
@@ -1135,6 +1172,49 @@ class LocalFeatureRunner:
         return report
 
 
+def _resolve_github_token(cli_token: str | None, token_env: str) -> str:
+    """Prefer an explicit CLI token over the configured environment variable."""
+    selected = cli_token if cli_token is not None else os.environ.get(token_env, "")
+    return (selected or "").strip()
+
+
+@features_app.command("check-destination")
+def check_feature_destination(
+    github_token: str | None = typer.Option(
+        None,
+        "--github-token",
+        help="Fine-grained PAT. Overrides the token environment variable. Avoid saving tokens in shell history.",
+    ),
+    token_env: str = typer.Option("GH_TOKEN", "--token-env"),
+    destination_repo: str = typer.Option(
+        _DEFAULT_DESTINATION_REPO, "--destination-repo"
+    ),
+    destination_branch: str = typer.Option("main", "--destination-branch"),
+    destination_prefix: str = typer.Option(
+        _DEFAULT_DESTINATION_PREFIX, "--destination-prefix"
+    ),
+) -> None:
+    """Verify token access to the private feature repository without downloading media."""
+    token = _resolve_github_token(github_token, token_env)
+    if not token:
+        console.print(
+            f"[red]No GitHub token supplied.[/red] Pass --github-token or set {token_env}."
+        )
+        raise typer.Exit(code=2)
+    try:
+        publisher = GitHubFeaturePublisher(
+            destination_repo, destination_branch, destination_prefix, token
+        )
+        head = publisher.get_branch_head()
+    except (ValueError, RuntimeError, requests.RequestException) as exc:
+        console.print(f"[bold red]Destination check failed:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+    console.print("[green]GitHub destination is accessible and private.[/green]")
+    console.print(f"Repository: {destination_repo}")
+    console.print(f"Branch: {destination_branch}")
+    console.print(f"Current HEAD: {head[:12]}")
+
+
 @features_app.command("run")
 def run_local_features(
     input_dir: Path = typer.Option(Path("data/discovered_urls"), "--input-dir", exists=True, file_okay=False),
@@ -1148,6 +1228,11 @@ def run_local_features(
     destination_branch: str = typer.Option("main", "--destination-branch"),
     destination_prefix: str = typer.Option(_DEFAULT_DESTINATION_PREFIX, "--destination-prefix"),
     token_env: str = typer.Option("GH_TOKEN", "--token-env"),
+    github_token: str | None = typer.Option(
+        None,
+        "--github-token",
+        help="Fine-grained PAT. Overrides the environment token; it may be saved in shell history/process arguments.",
+    ),
     asr_model: str = typer.Option("large-v3-turbo", "--asr-model"),
     device: Literal["auto", "cuda", "cpu"] = typer.Option("auto", "--device"),
     asr_timeout_seconds: int = typer.Option(300, "--asr-timeout-seconds", min=30, max=3600),
@@ -1168,37 +1253,42 @@ def run_local_features(
     dry_run: bool = typer.Option(False, "--dry-run"),
 ) -> None:
     """Process the next N unique URLs, publish each clip, then clean local media/features."""
-    token = os.environ.get(token_env)
+    token = _resolve_github_token(github_token, token_env)
     if not dry_run and not token:
         console.print(
-            f"[red]Missing GitHub token.[/red] Set {token_env} in PowerShell. "
-            "It must have Contents: read/write access to the private destination repository."
+            f"[red]Missing GitHub token.[/red] Pass --github-token or set {token_env}. "
+            "The token must access the private destination repository with Contents: Read and write."
         )
         raise typer.Exit(code=2)
     for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ.setdefault(key, "1")
-    runner = LocalFeatureRunner(
-        input_dir=input_dir, limit=limit, platform=platform,
-        download_workers=download_workers, feature_workers=feature_workers,
-        state_db=state_db, work_dir=work_dir,
-        destination_repo=destination_repo, destination_branch=destination_branch,
-        destination_prefix=destination_prefix, token=token or "",
-        asr_model=asr_model, device=device,
-        asr_timeout_seconds=asr_timeout_seconds, cpu_threads=cpu_threads,
-        max_duration_seconds=max_duration_seconds, max_file_size_mb=max_file_size_mb,
-        ocr_max_frames=ocr_max_frames,
-        ocr_device=ocr_device,
-        retry_failed=retry_failed,
-        instagram_session_username=instagram_session_username,
-        instagram_session_file=instagram_session_file, dry_run=dry_run,
-    )
+    runner: LocalFeatureRunner | None = None
     try:
+        runner = LocalFeatureRunner(
+            input_dir=input_dir, limit=limit, platform=platform,
+            download_workers=download_workers, feature_workers=feature_workers,
+            state_db=state_db, work_dir=work_dir,
+            destination_repo=destination_repo, destination_branch=destination_branch,
+            destination_prefix=destination_prefix, token=token,
+            asr_model=asr_model, device=device,
+            asr_timeout_seconds=asr_timeout_seconds, cpu_threads=cpu_threads,
+            max_duration_seconds=max_duration_seconds, max_file_size_mb=max_file_size_mb,
+            ocr_max_frames=ocr_max_frames,
+            ocr_device=ocr_device,
+            retry_failed=retry_failed,
+            instagram_session_username=instagram_session_username,
+            instagram_session_file=instagram_session_file, dry_run=dry_run,
+        )
         report = runner.run()
     except (OSError, ValueError, RuntimeError, requests.RequestException) as exc:
-        console.print(f"[bold red]Local feature pipeline failed:[/bold red] {type(exc).__name__}: {exc}")
+        console.print(
+            f"[bold red]Local feature pipeline failed:[/bold red] "
+            f"{type(exc).__name__}: {exc}"
+        )
         raise typer.Exit(code=2) from exc
     finally:
-        runner.close()
+        if runner is not None:
+            runner.close()
     if report.get("failed_or_pending_this_run", 0):
         raise typer.Exit(code=1)
 
