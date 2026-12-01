@@ -19,7 +19,7 @@ def test_feature_engine_colab_notebook_has_valid_python_cells():
         raw_source = cell.get("source", "")
         source = "".join(raw_source) if isinstance(raw_source, list) else raw_source
         # Colab shell escapes are IPython syntax, not Python statements.
-        python_source = "\\n".join(
+        python_source = "\n".join(
             line for line in source.splitlines()
             if not line.lstrip().startswith(("!", "%"))
         )
