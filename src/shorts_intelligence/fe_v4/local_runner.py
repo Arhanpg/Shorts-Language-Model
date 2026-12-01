@@ -986,11 +986,22 @@ class LocalFeatureRunner:
                     shutil.rmtree(output_dir, ignore_errors=True)
                     if not output_dir.exists():
                         self.store.clear_completed_output(item)
+                    feature_values = record.get("features", {})
+
+                    def _value(name: str) -> Any:
+                        value = feature_values.get(name)
+                        return value.get("value") if isinstance(value, dict) else value
+
                     console.print(
                         f"[green]PUBLISHED + CLEANED[/green] {item.platform}:{item.media_id} "
                         f"| ASR={record['modalities'].get('asr', {}).get('engine')} "
+                        f"(segments={_value('speech_segment_count')}) "
                         f"| OCR={record['modalities'].get('ocr', {}).get('engine')} "
+                        f"(accepted/raw={_value('ocr_accepted_count')}/{_value('ocr_span_count')}, "
+                        f"review={_value('ocr_review_count')}, "
+                        f"frame_coverage={_value('ocr_frame_text_coverage')}) "
                         f"| elapsed={record.get('provenance', {}).get('elapsed_ms', 0)/1000:.1f}s "
+                        f"| readiness={record.get('training_readiness', 'NOT_READY')} "
                         f"| commit={commit_sha or 'already present'}"
                     )
                     completed_this_run += 1
@@ -1089,6 +1100,8 @@ class LocalFeatureRunner:
             "feature_workers": self.feature_workers,
             "devices": self.devices,
             "elapsed_seconds": round(elapsed, 2),
+            "videos_per_hour": round(completed_this_run / (elapsed / 3600), 2) if elapsed > 0 else 0.0,
+            "average_seconds_per_selected_video": round(elapsed / max(1, len(selected)), 2),
             "uploaded_artifact_bytes": uploaded_bytes,
             "state_database": str(self.state_db),
             "work_directory": str(self.work_dir),
@@ -1112,6 +1125,7 @@ class LocalFeatureRunner:
             ("Published this run", f"{completed_this_run:,}"),
             ("Failures/pending uploads", f"{failures:,}"),
             ("Elapsed", f"{elapsed/60:.1f} min"),
+            ("Throughput", f"{report['videos_per_hour']:.1f} videos/hour"),
         ]:
             table.add_row(label, value)
         console.print(table)
