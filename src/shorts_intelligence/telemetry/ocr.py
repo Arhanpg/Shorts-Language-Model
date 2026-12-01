@@ -119,7 +119,7 @@ def _enrich_ocr_spans(spans, selected_frames, confidence_threshold: float):
     sample_times = sorted({float(evidence.timestamp_seconds) for evidence, _ in selected_frames})
     gaps = [
         right - left
-        for left, right in zip(sample_times, sample_times[1:])
+        for left, right in zip(sample_times, sample_times[1:], strict=False)
         if right > left
     ]
     median_gap = float(np.median(gaps)) if gaps else 1.0
@@ -245,7 +245,7 @@ def _normalized_box_union_area(boxes: list[list[float]]) -> float:
         return 0.0
     x_edges = sorted({value for box in valid for value in (box[0], box[2])})
     total = 0.0
-    for left, right in zip(x_edges, x_edges[1:]):
+    for left, right in zip(x_edges, x_edges[1:], strict=False):
         if right <= left:
             continue
         middle = (left + right) / 2
@@ -390,7 +390,7 @@ def run_ocr(
             )
             results = [engine.predict(image) for image in images]
 
-        for (evidence, _image), result in zip(chosen, results):
+        for (evidence, _image), result in zip(chosen, results, strict=False):
             payload = _result_payload(result)
             texts = payload.get("rec_texts", [])
             scores = payload.get("rec_scores", [])
