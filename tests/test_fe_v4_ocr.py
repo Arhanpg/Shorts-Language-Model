@@ -101,3 +101,38 @@ def test_thai_locale_ocr_language_uses_pp_ocrv5():
     assert language == "th"
     assert version == "PP-OCRv5"
     assert note is None
+
+
+def test_ocr_sampler_uses_ffmpeg_when_opencv_cannot_decode(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    class ClosedCapture:
+        def __init__(self, _path):
+            self.released = False
+
+        def isOpened(self):
+            return False
+
+        def release(self):
+            self.released = True
+
+    capture = ClosedCapture("sample.mp4")
+    monkeypatch.setattr(ocr_module.cv2, "VideoCapture", lambda _path: capture)
+    ok, encoded = ocr_module.cv2.imencode(
+        ".png", np.full((64, 96, 3), 255, dtype=np.uint8)
+    )
+    assert ok
+    calls = []
+
+    def fake_ffmpeg(command, **_kwargs):
+        calls.append(command)
+        return SimpleNamespace(returncode=0, stdout=encoded.tobytes(), stderr=b"")
+
+    monkeypatch.setattr(ocr_module.subprocess, "run", fake_ffmpeg)
+    frames, warnings = ocr_module._sample_frames(tmp_path / "sample.mp4", 2.0, 2)
+
+    assert capture.released is True
+    assert len(frames) == 2
+    assert warnings == []
+    assert len(calls) == 2
+    assert all("ffmpeg_decode_fallback" in frame.reason for frame, _image in frames)
