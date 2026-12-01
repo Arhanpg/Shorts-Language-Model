@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-import threading
+import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -130,7 +130,7 @@ class FakeGitHubSession:
 
     def request(self, method, url, **kwargs):
         self.calls.append((method, url, kwargs))
-        if method == "GET" and url.endswith("/repos/Arhanpg/ShortsLM-Personal-Features"):
+        if method == "GET" and url.endswith("/repos/Arhanpg/ShortsLM-Personal-Features/"):
             return FakeResponse(200, {"private": True})
         if method == "GET" and url.endswith("/git/ref/heads/main"):
             return FakeResponse(200, {"object": {"sha": "parent-sha"}})
@@ -210,8 +210,8 @@ def test_gpu_detection_uses_asr_cuda_and_cpu_ocr_for_four_gb_card(monkeypatch):
     fake_paddle.device = SimpleNamespace(
         cuda=SimpleNamespace(device_count=lambda: 1)
     )
-    monkeypatch.setitem("sys.modules", "ctranslate2", fake_ct2)
-    monkeypatch.setitem("sys.modules", "paddle", fake_paddle)
+    monkeypatch.setitem(sys.modules, "ctranslate2", fake_ct2)
+    monkeypatch.setitem(sys.modules, "paddle", fake_paddle)
     monkeypatch.setattr("shutil.which", lambda name: "nvidia-smi" if name == "nvidia-smi" else None)
     monkeypatch.setattr(
         local_runner.subprocess,
