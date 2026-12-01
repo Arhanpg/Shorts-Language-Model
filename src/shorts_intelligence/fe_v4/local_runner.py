@@ -440,6 +440,33 @@ class GitHubFeaturePublisher:
             raise RuntimeError(f"GitHub rejected {path} (HTTP {response.status_code}): {detail}")
         raise RuntimeError(f"Could not safely update {path} after concurrent remote changes.")
 
+    @staticmethod
+    def _write_error(operation: str, response: requests.Response) -> RuntimeError:
+        status = response.status_code
+        detail = response.text[:500]
+        if status == 401:
+            return RuntimeError(
+                f"GitHub rejected the token while attempting to {operation} (HTTP 401). "
+                "Replace it with a valid fine-grained token."
+            )
+        if status == 403:
+            return RuntimeError(
+                f"GitHub denied permission to {operation} (HTTP 403). The token can see "
+                "the repository, but it may not have Contents: Read and write, or may "
+                "require organization approval/SSO. Check the token's repository selection "
+                f"and permissions. GitHub message: {detail or 'not provided'}"
+            )
+        if status == 404:
+            return RuntimeError(
+                f"GitHub could not access the destination while attempting to {operation} "
+                "(HTTP 404). Recheck repository selection and Contents: Read and write "
+                "permission for this private repository. No local media will be retained "
+                "after this upload failure; extracted features remain queued for retry."
+            )
+        return RuntimeError(
+            f"GitHub could not {operation} (HTTP {status}): {detail}"
+        )
+
     def publish(self, files: dict[str, Path], *, message_prefix: str) -> str | None:
         """Publish one clip's files in one atomic Git tree/commit/ref update."""
         if not files:
@@ -455,10 +482,7 @@ class GitHubFeaturePublisher:
                 json={"content": base64.b64encode(raw).decode("ascii"), "encoding": "base64"},
             )
             if blob.status_code != 201:
-                raise RuntimeError(
-                    f"Could not create Git blob for {remote_path} "
-                    f"(HTTP {blob.status_code}): {blob.text[:500]}"
-                )
+                raise self._write_error(f"create the feature artifact {remote_path}", blob)
             entries.append({
                 "path": remote_path,
                 "mode": "100644",
@@ -484,10 +508,7 @@ class GitHubFeaturePublisher:
                 json={"base_tree": base_tree, "tree": entries},
             )
             if tree_response.status_code != 201:
-                raise RuntimeError(
-                    f"Could not create feature tree (HTTP {tree_response.status_code}): "
-                    f"{tree_response.text[:500]}"
-                )
+                raise self._write_error("create the feature tree", tree_response)
             commit_response = self._request(
                 "POST",
                 self._url("git/commits"),
@@ -498,10 +519,7 @@ class GitHubFeaturePublisher:
                 },
             )
             if commit_response.status_code != 201:
-                raise RuntimeError(
-                    f"Could not create feature commit (HTTP {commit_response.status_code}): "
-                    f"{commit_response.text[:500]}"
-                )
+                raise self._write_error("create the feature commit", commit_response)
             commit_sha = str(commit_response.json()["sha"])
             ref_response = self._request(
                 "PATCH",
@@ -511,10 +529,7 @@ class GitHubFeaturePublisher:
             if ref_response.status_code == 200:
                 return commit_sha
             if ref_response.status_code not in {409, 422}:
-                raise RuntimeError(
-                    f"Could not advance destination branch (HTTP {ref_response.status_code}): "
-                    f"{ref_response.text[:500]}"
-                )
+                raise self._write_error("update the destination branch", ref_response)
             if attempt == 2:
                 raise RuntimeError("Destination branch moved repeatedly during publication.")
         return None
