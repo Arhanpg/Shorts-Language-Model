@@ -1294,6 +1294,12 @@ class LocalFeatureRunner:
                     failures += 1
                     console.print(f"[red]FEATURE FAILED[/red] {item.media_id} — {exc}")
                     shutil.rmtree(download_dir, ignore_errors=True)
+                    # A failed extraction is not a pending upload: discard every
+                    # partial per-video artifact so limited laptop storage is reclaimed.
+                    partial_output_dir = (
+                        self.work_dir / "features" / item.platform / item.media_id
+                    )
+                    shutil.rmtree(partial_output_dir, ignore_errors=True)
 
         try:
             with feature_pool:
