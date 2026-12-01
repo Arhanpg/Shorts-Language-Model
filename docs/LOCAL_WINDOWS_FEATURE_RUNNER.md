@@ -19,8 +19,8 @@ The default scheduler interleaves Instagram and YouTube in stable round-robin or
 
 For each selected video, the runner:
 
-1. Downloads it into a unique temporary folder under .shortslm/local_feature_work/downloads.
-2. Runs the v4.1.3 feature engine (FFprobe, visual sampling/proxies, audio features, Faster-Whisper ASR, PaddleOCR text spans and QA, events, SFDL and optional Tier-A Parquet).
+1. Downloads it into a unique temporary folder under .shortslm/local_feature_work_v4_1_4/downloads.
+2. Runs the v4.1.3 feature engine (FFprobe, visual sampling/proxies, audio features, Faster-Whisper ASR, PaddleOCR text spans and QA, events, SFDL and optional Tier-A Parquet), then preserves downloader-supplied source metadata and creates an unlabeled VLM annotation template (local runner revision v4.1.4).
 3. Deletes the local media download after feature extraction is complete.
 4. Publishes that video's artifacts together in one Git tree/commit update to the private repository: **Arhanpg/ShortsLM-Personal-Features**.
 5. Marks the URL completed in SQLite only after the GitHub branch update succeeds.
@@ -28,12 +28,13 @@ For each selected video, the runner:
 
 Remote paths use:
 
-**personal_pilot/features_v4_1_3/{youtube|instagram}/{media_id}.\***
+**personal_pilot/features_v4_1_4/{youtube|instagram}/{media_id}.\***
 
 The companion artifacts are:
 - {media_id}.fe-v4.json
 - {media_id}.sfdl.json
 - {media_id}.tier-a.parquet (optional)
+- {media_id}.vlm-annotation.json (unlabeled annotation template; not a training label)
 
 No absolute laptop paths are retained in the uploaded feature JSON.
 
@@ -41,11 +42,11 @@ No absolute laptop paths are retained in the uploaded feature JSON.
 
 The persistent local ledger is:
 
-**.shortslm/local_features_v4_1_3.sqlite3**
+**.shortslm/local_features_v4_1_4.sqlite3**
 
 It is outside the repository's tracked files and is covered by .gitignore. It stores platform ID, canonical URL, state, attempts, media hash, upload commit, errors and publication state.
 
-On startup the runner inspects the private feature repository and seeds the local ledger from existing feature JSON files across the previous output generations (features_v4, features_v4_1, features_v4_1_1, features_v4_1_2, and features_v4_1_3). That prevents already-published pilot videos from being selected again on a newly configured laptop. The local SQLite ledger is then the fast resume source for subsequent runs. When GitHub's recursive repository tree response is truncated, the runner falls back to checking candidate paths individually across the known v4 output prefixes.
+On startup the runner inspects the private feature repository and seeds the local ledger from existing feature JSON files across the previous output generations (features_v4, features_v4_1, features_v4_1_1, features_v4_1_2, and features_v4_1_4). That prevents already-published pilot videos from being selected again on a newly configured laptop. The local SQLite ledger is then the fast resume source for subsequent runs. When GitHub's recursive repository tree response is truncated, the runner falls back to checking candidate paths individually across the known v4 output prefixes.
 
 Batch selection rules:
 
@@ -54,7 +55,7 @@ Batch selection rules:
 - **failed**: skipped by default so a persistent failing URL cannot block the next 1,000 unseen URLs. Use --retry-failed to include failed URLs in a later batch.
 - **new/never-seen URLs**: selected in source-list order after platform interleaving, up to --limit.
 
-Use the same command after each batch. The next call advances to the next unique uncompleted URLs. Do not delete .shortslm/local_features_v4_1_3.sqlite3 between runs. If you move to another laptop, the runner seeds completion from the private repository again.
+Use the same command after each batch. The next call advances to the next unique uncompleted URLs. Do not delete .shortslm/local_features_v4_1_4.sqlite3 between runs. If you move to another laptop, the runner seeds completion from the private repository again.
 
 ## Parallelism and laptop GPU memory
 
@@ -71,6 +72,8 @@ The bounded producer/consumer queue prevents the whole 300k URL inventory or hun
 ASR and OCR CUDA availability are detected independently. With --device auto --ocr-device auto, ASR uses CUDA when CTranslate2 reports a working CUDA device. When ASR uses CUDA, OCR defaults to CPU to avoid competing large model allocations on the RTX 3050's 4 GB VRAM. If you explicitly want OCR on CUDA instead, use --device cpu --ocr-device cuda. Runtime diagnostics print the actual selected devices; a working NVIDIA display driver alone is not treated as proof that either inference library can use CUDA.
 
 The v4.1.3 feature engine retains the configured feature extraction path. This runner does not lower OCR sample count or disable ASR/audio analysis to improve throughput. It does not claim Pose, VLM, music mood or source separation outputs that are not configured in v4.1.3.
+
+The `*.vlm-annotation.json` file is deliberately **UNLABELED**. It links hook-window, transcript, OCR, and visual-event evidence and defines targets for hook mechanisms, script/delivery, setup/escalation/payoff/CTA, visual storytelling, and engagement hypotheses. It does not assert a causal explanation for why a Reel received views. Baseline frame images are not exported, so this template is not yet VLM-training-ready. A later visual-asset-pack stage must retain selected frames in a suitable object store and add human-reviewed labels plus explicit model-training permission before fine-tuning.
 
 ## Windows installation
 
@@ -99,46 +102,59 @@ python -c "import paddle; print('Paddle:', paddle.__version__, 'CUDA:', paddle.i
 
 The first real run should start with --limit 5 or --limit 10, even though the default requested batch is 1,000. This validates the actual Windows downloader, CUDA DLL setup, ASR/OCR runtime, GitHub token and cleanup behavior. After checking those outputs, use --limit 1000.
 
-## GitHub token
+## GitHub token and destination preflight
 
-Create a fine-grained token restricted to **Arhanpg/ShortsLM-Personal-Features** with repository **Contents: Read and write** permission. The token is read from the GH_TOKEN environment variable. It is never saved in the repository, printed by the CLI or included in command arguments.
+The destination is the private repository **Arhanpg/ShortsLM-Personal-Features**. Create a fine-grained personal access token restricted to that repository with:
 
-In PowerShell, enter it using the hidden prompt:
+- **Contents: Read and write**
+- **Metadata: Read** (GitHub's required repository metadata permission)
+
+For a token owned by an organization, complete any required organization approval or SSO authorization. A private-repository HTTP 404 usually means the token cannot see that repository; it is not proof the repository does not exist.
+
+The CLI accepts a token in either of these ways:
+
+1. `--github-token "YOUR_TOKEN"` — direct command-line value, as requested. **PowerShell may save this exact command (including the token) in command history, and process arguments may be visible to local processes.** Use a trusted personal computer and clear your PowerShell history afterward.
+2. `--github-token-prompt` — recommended safer alternative. The CLI prompts for the token with input hidden, so it is not placed in the command or PowerShell history.
+
+A token passed through `--github-token` takes precedence over an old `GH_TOKEN` environment value. The token is not printed by the program or written into any artifact.
+
+Before downloading any videos, verify access:
 
 ~~~~powershell
-$secureToken = Read-Host "GitHub fine-grained token" -AsSecureString
-$tokenPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureToken)
-try {
-    $env:GH_TOKEN = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($tokenPointer)
-}
-finally {
-    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($tokenPointer)
-}
+shorts-lm features check-destination --github-token-prompt --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main
 ~~~~
 
-The runner refuses to publish if the destination repository is not private or the token cannot access the repository/branch.
+Or, with a token supplied inline:
+
+~~~~powershell
+shorts-lm features check-destination --github-token "YOUR_TOKEN" --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main
+~~~~
+
+The preflight checks that GitHub can see the repository, confirms it is private, and verifies the requested branch. It does not download media.
 
 ## Commands
 
-Check the next 1,000 unique URLs without downloading. When GH_TOKEN is set, this also seeds completion from the private feature repository; without GH_TOKEN it can only use the local SQLite ledger, so the displayed preview may include videos already present remotely:
+First run a five-video smoke test with the hidden token prompt:
 
 ~~~~powershell
-shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 1000 --platform all --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_3" --dry-run
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 5 --platform all --download-workers 4 --feature-workers 2 --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_4" --asr-model large-v3-turbo --device auto --ocr-device auto --github-token-prompt
 ~~~~
 
-Process the first 5 videos as a Windows/GPU smoke test:
+The direct inline-token form is also supported (replace the placeholder with your token; note the shell-history/process-argument risk):
 
 ~~~~powershell
-shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 5 --platform all --download-workers 4 --feature-workers 2 --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_3" --asr-model large-v3-turbo --device auto --ocr-device auto
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 5 --platform all --download-workers 4 --feature-workers 2 --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_4" --asr-model large-v3-turbo --device auto --ocr-device auto --github-token "YOUR_TOKEN"
 ~~~~
 
-After checking the five outputs and runtime device lines, run the requested 1,000:
+After verifying the five-video output, run the requested 1,000-video batch:
 
 ~~~~powershell
-shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 1000 --platform all --download-workers 4 --feature-workers 2 --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_3" --asr-model large-v3-turbo --device auto --ocr-device auto
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 1000 --platform all --download-workers 4 --feature-workers 2 --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_4" --asr-model large-v3-turbo --device auto --ocr-device auto --github-token-prompt
 ~~~~
 
-Run that same 1,000-video command again for the next batch. Completed IDs are skipped automatically. If some URLs failed and you want to retry them later, add --retry-failed.
+Use `--github-token "YOUR_TOKEN"` instead of `--github-token-prompt` to pass the token inline. Repeat the 1,000-video command to advance to the next unique, uncompleted videos.
+
+If GitHub returns 404, the command now explains that private repositories are hidden from tokens without access and lists the token permissions to verify. The runner stops before media download.
 
 Check progress:
 
@@ -146,17 +162,14 @@ Check progress:
 shorts-lm features status
 ~~~~
 
-Clear the GitHub token when finished:
+The local completion database is `.shortslm/local_features_v4_1_4.sqlite3`. It is intentionally separate from the previous v4.1.3 run state. Remote feature IDs from all previous v4 prefixes are checked when seeding deduplication.
 
-~~~~powershell
-Remove-Item Env:\GH_TOKEN
-~~~~
 
 ## What remains on the laptop
 
 Persistent (small) files:
 
-- .shortslm/local_features_v4_1_3.sqlite3 — completed/pending job state and resume ledger.
+- .shortslm/local_features_v4_1_4.sqlite3 — completed/pending job state and resume ledger.
 - .shortslm/fe_v4_stage_ledger.sqlite3 — per-modality stage cache/checkpoints.
 - .shortslm/local-feature-failures.jsonl — failed URL and error summaries.
 - .shortslm/reports/ — local run summaries.
