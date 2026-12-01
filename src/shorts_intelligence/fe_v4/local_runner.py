@@ -1025,7 +1025,28 @@ class LocalFeatureRunner:
                     f"Acquisition metadata sidecar could not be parsed: {type(exc).__name__}."
                 )
         candidate_data = acquisition_payload.get("candidate", {})
-        platform_metadata = candidate_data.get("metadata", {}).get("platform_metadata", {})
+        candidate_meta = candidate_data.get("metadata", {})
+        platform_metadata = candidate_meta.get("platform_metadata", {})
+        upload_date = str(candidate_data.get("upload_date") or "")
+        published_at = (
+            f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:]}"
+            if re.fullmatch(r"\\d{8}", upload_date)
+            else upload_date or None
+        )
+        metric_kind = platform_metadata.get(
+            "metric_kind",
+            "plays" if item.platform == "instagram" else "views",
+        )
+        metric_name = platform_metadata.get(
+            "metric_name",
+            "play_count" if item.platform == "instagram" else "view_count",
+        )
+        metric_value = platform_metadata.get(
+            "metric_value_exact_as_reported",
+            candidate_data.get("play_count")
+            if item.platform == "instagram"
+            else candidate_data.get("view_count"),
+        )
         source_metadata = {
             "status": "PRESENT" if candidate_data else "UNAVAILABLE",
             "platform": item.platform,
@@ -1036,15 +1057,19 @@ class LocalFeatureRunner:
             "creator": candidate_data.get("creator"),
             "hashtags": candidate_data.get("hashtags", []),
             "upload_date": candidate_data.get("upload_date"),
-            "published_at": candidate_data.get("upload_date"),
+            "published_at": published_at,
             "view_count": candidate_data.get("view_count"),
             "play_count": candidate_data.get("play_count"),
             "metric_source": candidate_data.get("metric_source"),
             "platform_native_metrics": {
+                "metric_name": metric_name,
+                "metric_kind": metric_kind,
+                "metric_value": metric_value,
                 "views": platform_metadata.get("view_count_exact_as_reported"),
                 "plays": platform_metadata.get("play_count_exact_as_reported"),
                 "likes": platform_metadata.get("like_count"),
                 "comments": platform_metadata.get("comment_count"),
+                "source": candidate_data.get("metric_source"),
             },
             "observed_at": acquisition_payload.get("downloaded_at"),
             "acquisition": candidate_data.get("metadata", {}).get("acquisition", {}),
