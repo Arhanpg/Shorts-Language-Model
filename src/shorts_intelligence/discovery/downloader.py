@@ -215,12 +215,18 @@ def _download_instagram(
                 candidate.description = caption
             if owner:
                 candidate.creator = str(owner)
-            play_count = _safe_nonnegative_int(
+            view_count = _safe_nonnegative_int(
                 getattr(post, "video_view_count", None)
             )
+            play_count = _safe_nonnegative_int(
+                getattr(post, "video_play_count", None)
+            )
+            if view_count is not None:
+                candidate.view_count = view_count
             if play_count is not None:
                 candidate.play_count = play_count
-                candidate.metric_source = "instaloader:video_view_count"
+            if view_count is not None or play_count is not None:
+                candidate.metric_source = "instaloader:video_view_count+video_play_count"
             duration = getattr(post, "video_duration", None)
             try:
                 if duration is not None and float(duration) > 0:
@@ -239,9 +245,14 @@ def _download_instagram(
                     "observed_at": datetime.now(UTC).isoformat(),
                 },
                 "platform_metadata": {
-                    "metric_name": "video_view_count",
-                    "metric_kind": "plays",
-                    "metric_value_exact_as_reported": play_count,
+                    "metric_names": {
+                        "views": "video_view_count",
+                        "plays": "video_play_count",
+                    },
+                    "metric_kind": "views_and_plays",
+                    "views_exact_as_reported": view_count,
+                    "plays_exact_as_reported": play_count,
+                    "view_count_exact_as_reported": view_count,
                     "play_count_exact_as_reported": play_count,
                 },
             })
