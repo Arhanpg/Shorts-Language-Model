@@ -262,13 +262,13 @@ def _download_instagram(
                 candidate.metric_source = "instaloader:video_view_count"
             elif play_count is not None:
                 candidate.metric_source = "instaloader:video_play_count"
-            duration = getattr(post, "video_duration", None)
+            duration = _safe_attribute(post, "video_duration", candidate=candidate)
             try:
                 if duration is not None and float(duration) > 0:
                     candidate.duration_seconds = float(duration)
             except (TypeError, ValueError):
                 pass
-            date_utc = getattr(post, "date_utc", None)
+            date_utc = _safe_attribute(post, "date_utc", candidate=candidate)
             if date_utc is not None and hasattr(date_utc, "strftime"):
                 candidate.upload_date = date_utc.strftime("%Y%m%d")
             candidate.hashtags = list(dict.fromkeys([
