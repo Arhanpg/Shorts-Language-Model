@@ -14,8 +14,6 @@ from shorts_intelligence.fe_v4.local_runner import (
     GitHubFeaturePublisher,
     LocalFeatureStore,
     URLItem,
-    build_upload_files,
-    canonicalize_url,
     _resolve_github_token,
     build_upload_files,
     build_vlm_annotation_template,
@@ -23,7 +21,6 @@ from shorts_intelligence.fe_v4.local_runner import (
     detect_local_devices,
     load_url_inventory,
 )
-
 
 def test_canonicalize_youtube_and_instagram_links():
     yt = canonicalize_url(
