@@ -594,10 +594,10 @@ def detect_local_devices(
     elif ocr_device == "cuda":
         ocr_prefer_gpu = ocr_cuda_count > 0
     else:
-        # A 4 GB RTX 3050 cannot comfortably retain ASR and OCR models together.
-        # Keep ASR on CUDA and run OCR on CPU by default on <=6 GB cards.
-        low_vram = gpu_memory_mb is not None and gpu_memory_mb <= 6144
-        ocr_prefer_gpu = ocr_cuda_count > 0 and not (asr_device == "cuda" and low_vram)
+        # Whisper runs in an isolated process and PaddleOCR retains its predictor.
+        # On a shared laptop GPU, keep OCR on CPU whenever ASR is using CUDA;
+        # users can explicitly choose --device cpu --ocr-device cuda to reverse this.
+        ocr_prefer_gpu = ocr_cuda_count > 0 and asr_device != "cuda"
     return {
         "gpu_name": gpu_name,
         "gpu_memory_mb": gpu_memory_mb,
