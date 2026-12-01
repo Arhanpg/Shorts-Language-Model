@@ -231,6 +231,8 @@ class LocalFeatureStore:
                 )
         if old_output:
             shutil.rmtree(Path(old_output), ignore_errors=True)
+            if not Path(old_output).exists():
+                self.clear_completed_output(item)
 
     def queue(self, item: URLItem) -> None:
         now = datetime.now(UTC).isoformat()
