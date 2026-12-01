@@ -679,7 +679,8 @@ class LocalFeatureRunner:
         remote_head = self.publisher.get_branch_head()
         key = f"remote_head:{self.publisher.repository}:{self.publisher.branch}"
         if remote_head and remote_head == self.store.get_meta(key):
-            return 0, False
+            was_truncated = self.store.get_meta(f"{key}:truncated") == "1"
+            return 0, was_truncated
         existing, truncated, scanned_head = self.publisher.list_existing_feature_ids()
         inventory, _stats = load_url_inventory(self.input_dir, self.platform)
         by_key = {item.key: item for item in inventory}
@@ -691,6 +692,7 @@ class LocalFeatureRunner:
                 seeded += 1
         if scanned_head:
             self.store.set_meta(key, scanned_head)
+        self.store.set_meta(f"{key}:truncated", "1" if truncated else "0")
         return seeded, truncated
 
     def _retry_pending_publications(self) -> tuple[int, int]:
