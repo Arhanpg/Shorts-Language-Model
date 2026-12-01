@@ -15,6 +15,7 @@ def iter_parallel_results(
     function: Callable[[T], R],
     *,
     max_workers: int = 4,
+    stop_submitting: Callable[[], bool] | None = None,
 ) -> Iterator[tuple[T, R | None, Exception | None]]:
     """Yield each input once as its worker completes, keeping at most max_workers active.
 
@@ -33,6 +34,8 @@ def iter_parallel_results(
     pending: dict[Future[R], T] = {}
 
     def submit_one() -> bool:
+        if stop_submitting is not None and stop_submitting():
+            return False
         try:
             item = next(iterator)
         except StopIteration:
