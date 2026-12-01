@@ -73,8 +73,31 @@ def test_extract_ocr_features_samples_frames_and_aggregates(monkeypatch, tmp_pat
     assert result["bbox_area_ratio"] > 0
 
 
-def test_unknown_ocr_language_is_explicit_fallback():
+def test_unknown_ocr_language_uses_default_model_without_claiming_english():
     language, version, note = ocr_module.resolve_ocr_language("Gujarati")
-    assert language == "en"
+    assert language is None
     assert version is None
     assert "Gujarati" in note
+    assert "default multilingual model" in note
+    assert "English fallback" not in note
+
+
+def test_missing_ocr_language_uses_default_model():
+    language, version, note = ocr_module.resolve_ocr_language(None)
+    assert language is None
+    assert version is None
+    assert "default multilingual model" in note
+
+
+def test_thai_ocr_language_uses_pp_ocrv5():
+    language, version, note = ocr_module.resolve_ocr_language("th")
+    assert language == "th"
+    assert version == "PP-OCRv5"
+    assert note is None
+
+
+def test_thai_locale_ocr_language_uses_pp_ocrv5():
+    language, version, note = ocr_module.resolve_ocr_language("th-TH")
+    assert language == "th"
+    assert version == "PP-OCRv5"
+    assert note is None
