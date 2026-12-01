@@ -216,8 +216,7 @@ def test_gpu_detection_uses_asr_cuda_and_cpu_ocr_for_four_gb_card(monkeypatch):
     monkeypatch.setitem(sys.modules, "paddle", fake_paddle)
     monkeypatch.setattr("shutil.which", lambda name: "nvidia-smi" if name == "nvidia-smi" else None)
     monkeypatch.setattr(
-        local_runner.subprocess,
-        "run",
+        "subprocess.run",
         lambda *_args, **_kwargs: SimpleNamespace(
             returncode=0, stdout="NVIDIA GeForce RTX 3050, 4096 MiB\n"
         ),
@@ -238,8 +237,8 @@ def test_gpu_device_roles_can_be_explicitly_swapped(monkeypatch):
     fake_paddle.device = SimpleNamespace(
         cuda=SimpleNamespace(device_count=lambda: 1)
     )
-    monkeypatch.setitem("sys.modules", "ctranslate2", fake_ct2)
-    monkeypatch.setitem("sys.modules", "paddle", fake_paddle)
+    monkeypatch.setitem(sys.modules, "ctranslate2", fake_ct2)
+    monkeypatch.setitem(sys.modules, "paddle", fake_paddle)
     monkeypatch.setattr("shutil.which", lambda _name: None)
 
     devices = detect_local_devices("cpu", "cuda")
