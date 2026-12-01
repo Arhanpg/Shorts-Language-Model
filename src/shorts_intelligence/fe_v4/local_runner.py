@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import getpass
 import json
 import os
 import re
@@ -40,7 +41,7 @@ features_app = typer.Typer(
 )
 console = Console()
 _DEFAULT_DESTINATION_REPO = "Arhanpg/ShortsLM-Personal-Features"
-_DEFAULT_DESTINATION_PREFIX = "personal_pilot/features_v4_1_3"
+_DEFAULT_DESTINATION_PREFIX = "personal_pilot/features_v4_1_4"
 _FEATURE_SUFFIX = ".fe-v4.json"
 _YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _IG_ID_RE = re.compile(r"^[A-Za-z0-9_-]{5,32}$")
@@ -355,16 +356,50 @@ class GitHubFeaturePublisher:
 
     def _validate_destination(self) -> None:
         response = self._request("GET", self._url(""))
+        if response.status_code == 401:
+            raise RuntimeError(
+                "GitHub rejected the supplied token (HTTP 401). It may be expired, revoked, "
+                "malformed, or copied with extra whitespace. Create a new fine-grained token "
+                "and pass it using --github-token."
+            )
+        if response.status_code == 404:
+            raise RuntimeError(
+                f"GitHub returned HTTP 404 for {self.repository}. GitHub deliberately hides "
+                "private repositories from tokens that cannot access them. Verify the exact "
+                "owner/repository name and create a fine-grained token whose Repository access "
+                "includes ShortsLM-Personal-Features and whose repository permissions include "
+                "Contents: Read and write. Metadata: Read is required by GitHub. If the token "
+                "belongs to an organization, check whether organization approval/SSO is required. "
+                "No videos were downloaded."
+            )
+        if response.status_code == 403:
+            try:
+                message = str(response.json().get("message", "")).strip()
+            except (ValueError, AttributeError):
+                message = ""
+            raise RuntimeError(
+                "GitHub denied access to the destination repository (HTTP 403). Check fine-grained "
+                "token repository selection, Contents: Read and write, organization approval/SSO, "
+                f"and rate limits. GitHub message: {message or 'not provided'}. No videos were downloaded."
+            )
         if response.status_code != 200:
             raise RuntimeError(
-                f"Cannot access destination repo {self.repository} (HTTP {response.status_code}); "
-                "check GH_TOKEN permissions."
+                f"GitHub repository validation failed with HTTP {response.status_code}. "
+                "Check network connectivity and GitHub availability. No videos were downloaded."
             )
-        metadata = response.json()
+        try:
+            metadata = response.json()
+        except ValueError as exc:
+            raise RuntimeError("GitHub returned an invalid repository metadata response.") from exc
         if metadata.get("private") is not True:
-            raise RuntimeError("Destination repository is not private; refusing to publish feature data.")
+            raise RuntimeError(
+                "Destination repository is not private; refusing to publish feature data."
+            )
         if not self.get_branch_head():
-            raise RuntimeError(f"Destination branch {self.branch!r} does not exist or is inaccessible.")
+            raise RuntimeError(
+                f"Destination branch {self.branch!r} does not exist or is not readable. "
+                "Check the branch name and token permissions. No videos were downloaded."
+            )
 
 
     def _contents_url(self, path: str) -> str:
@@ -405,6 +440,33 @@ class GitHubFeaturePublisher:
             raise RuntimeError(f"GitHub rejected {path} (HTTP {response.status_code}): {detail}")
         raise RuntimeError(f"Could not safely update {path} after concurrent remote changes.")
 
+    @staticmethod
+    def _write_error(operation: str, response: requests.Response) -> RuntimeError:
+        status = response.status_code
+        detail = response.text[:500]
+        if status == 401:
+            return RuntimeError(
+                f"GitHub rejected the token while attempting to {operation} (HTTP 401). "
+                "Replace it with a valid fine-grained token."
+            )
+        if status == 403:
+            return RuntimeError(
+                f"GitHub denied permission to {operation} (HTTP 403). The token can see "
+                "the repository, but it may not have Contents: Read and write, or may "
+                "require organization approval/SSO. Check the token's repository selection "
+                f"and permissions. GitHub message: {detail or 'not provided'}"
+            )
+        if status == 404:
+            return RuntimeError(
+                f"GitHub could not access the destination while attempting to {operation} "
+                "(HTTP 404). Recheck repository selection and Contents: Read and write "
+                "permission for this private repository. No local media will be retained "
+                "after this upload failure; extracted features remain queued for retry."
+            )
+        return RuntimeError(
+            f"GitHub could not {operation} (HTTP {status}): {detail}"
+        )
+
     def publish(self, files: dict[str, Path], *, message_prefix: str) -> str | None:
         """Publish one clip's files in one atomic Git tree/commit/ref update."""
         if not files:
@@ -420,10 +482,7 @@ class GitHubFeaturePublisher:
                 json={"content": base64.b64encode(raw).decode("ascii"), "encoding": "base64"},
             )
             if blob.status_code != 201:
-                raise RuntimeError(
-                    f"Could not create Git blob for {remote_path} "
-                    f"(HTTP {blob.status_code}): {blob.text[:500]}"
-                )
+                raise self._write_error(f"create the feature artifact {remote_path}", blob)
             entries.append({
                 "path": remote_path,
                 "mode": "100644",
@@ -449,10 +508,7 @@ class GitHubFeaturePublisher:
                 json={"base_tree": base_tree, "tree": entries},
             )
             if tree_response.status_code != 201:
-                raise RuntimeError(
-                    f"Could not create feature tree (HTTP {tree_response.status_code}): "
-                    f"{tree_response.text[:500]}"
-                )
+                raise self._write_error("create the feature tree", tree_response)
             commit_response = self._request(
                 "POST",
                 self._url("git/commits"),
@@ -463,10 +519,7 @@ class GitHubFeaturePublisher:
                 },
             )
             if commit_response.status_code != 201:
-                raise RuntimeError(
-                    f"Could not create feature commit (HTTP {commit_response.status_code}): "
-                    f"{commit_response.text[:500]}"
-                )
+                raise self._write_error("create the feature commit", commit_response)
             commit_sha = str(commit_response.json()["sha"])
             ref_response = self._request(
                 "PATCH",
@@ -476,10 +529,7 @@ class GitHubFeaturePublisher:
             if ref_response.status_code == 200:
                 return commit_sha
             if ref_response.status_code not in {409, 422}:
-                raise RuntimeError(
-                    f"Could not advance destination branch (HTTP {ref_response.status_code}): "
-                    f"{ref_response.text[:500]}"
-                )
+                raise self._write_error("update the destination branch", ref_response)
             if attempt == 2:
                 raise RuntimeError("Destination branch moved repeatedly during publication.")
         return None
@@ -525,6 +575,7 @@ class GitHubFeaturePublisher:
             "personal_pilot/features_v4_1_1",
             "personal_pilot/features_v4_1_2",
             "personal_pilot/features_v4_1_3",
+            "personal_pilot/features_v4_1_4",
             self.prefix,
         ]
         for prefix in dict.fromkeys(prefixes):
@@ -566,6 +617,16 @@ def build_upload_files(
     if isinstance(safe_artifacts.get("tier_b"), dict):
         safe_artifacts["tier_b"].pop("path", None)
         safe_artifacts["tier_b"]["remote_path"] = remotes["tier_b"]
+    annotation = artifacts.get("vlm_annotation_template", {})
+    remote_annotation = f"{base}.vlm-annotation.json"
+    annotation_path = Path(annotation.get("path", ""))
+    if annotation and not annotation_path.is_file():
+        raise FileNotFoundError(
+            "VLM annotation template is declared in the feature record but its file is missing."
+        )
+    if isinstance(safe_artifacts.get("vlm_annotation_template"), dict):
+        safe_artifacts["vlm_annotation_template"].pop("path", None)
+        safe_artifacts["vlm_annotation_template"]["remote_path"] = remote_annotation
     safe_artifacts.pop("feature_json_path", None)
     safe_artifacts["feature_json_remote_path"] = remotes["feature"]
     safe_feature = output_dir / "upload.fe-v4.json"
@@ -573,8 +634,145 @@ def build_upload_files(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     files[remotes["tier_b"]] = tier_b
+    if annotation_path.is_file():
+        files[remote_annotation] = annotation_path
     files[remotes["feature"]] = safe_feature
     return files
+
+
+def build_vlm_annotation_template(
+    record: dict[str, Any],
+) -> dict[str, Any]:
+    """Create an explicit, unlabeled VLM supervision contract from measured evidence."""
+    media = record.get("media", {})
+    source = media.get("source_metadata", {})
+    events = record.get("events", [])
+    event_refs = {
+        "transcript": [
+            event.get("event_id") for event in events
+            if event.get("event_type") == "speech_segment"
+        ],
+        "ocr": [
+            event.get("event_id") for event in events
+            if event.get("event_type") == "ocr_text_span"
+        ],
+        "visual": [
+            event.get("event_id") for event in events
+            if event.get("modality") == "visual"
+        ],
+        "audio": [
+            event.get("event_id") for event in events
+            if event.get("modality") == "audio"
+        ],
+    }
+    rights = record.get("rights", {})
+    training_allowed = rights.get("model_training_permitted") is True
+    return {
+        "schema_version": "shortslm.vlm-annotation.v1",
+        "clip": {
+            "platform": media.get("platform"),
+            "media_id": media.get("media_id"),
+            "media_sha256": media.get("sha256"),
+            "duration_ms": media.get("duration_ms"),
+            "source_url": source.get("canonical_url"),
+            "title": source.get("title"),
+            "description_or_caption": source.get("description"),
+            "creator": source.get("creator"),
+            "hashtags": source.get("hashtags", []),
+            "published_at": source.get("published_at"),
+            "metrics": source.get("platform_native_metrics", {}),
+            "metrics_observed_at": source.get("observed_at"),
+        },
+        "evidence": {
+            "feature_record_schema": record.get("schema_version"),
+            "event_references": event_refs,
+            "measured_features": record.get("features", {}),
+            "modality_status": record.get("modalities", {}),
+        },
+        "visual_assets": {
+            "status": "NOT_EXPORTED_BY_BASELINE",
+            "required_for_vision_language_finetuning": True,
+            "reason": (
+                "The baseline exports timestamped OCR and visual proxy evidence, "
+                "but does not retain frame images. A separate permission-gated "
+                "visual asset pack must be produced before VLM fine-tuning."
+            ),
+            "future_asset_reference_field": "frame_assets[].uri",
+            "frame_assets": [],
+        },
+        "annotation": {
+            "status": "UNLABELED",
+            "review_status": "NOT_REVIEWED",
+            "annotator_id": None,
+            "adjudicator_id": None,
+            "annotation_version": None,
+            "labels": None,
+        },
+        "target_fields": {
+            "opening_hook": {
+                "hook_window_s": [0.0, 3.0],
+                "verbal_hook": None,
+                "visual_hook": None,
+                "audio_hook": None,
+                "mechanisms": [],
+                "evidence_event_ids": [],
+            },
+            "script_and_delivery": {
+                "verbatim_transcript_reference": "evidence.event_references.transcript",
+                "script_summary": None,
+                "delivery_style": None,
+                "code_switching_notes": None,
+            },
+            "narrative_structure": {
+                "setup": None,
+                "context": None,
+                "tension_or_question": None,
+                "escalation": None,
+                "reveal_or_payoff": None,
+                "call_to_action": None,
+                "loop_or_rewatch_device": None,
+                "chronology": [],
+            },
+            "visual_storytelling": {
+                "shot_sequence": [],
+                "subject_actions": [],
+                "camera_or_editing_observations": [],
+                "on_screen_text_role": None,
+                "audio_visual_alignment": None,
+            },
+            "attention_and_engagement_hypotheses": {
+                "hypotheses": [],
+                "supporting_evidence_event_ids": [],
+                "alternative_explanations": [],
+                "causal_status": "HYPOTHESIS_NOT_ESTABLISHED",
+            },
+            "audience_and_topic": {
+                "topic": None,
+                "intended_audience_hypothesis": None,
+                "audience_label_confidence": None,
+            },
+        },
+        "training_eligibility": {
+            "permission_status": rights.get("status", "NOT_ASSESSED"),
+            "model_training_permitted": training_allowed,
+            "eligible_for_finetuning": False,
+            "blocking_reasons": [
+                reason for reason, blocked in [
+                    ("visual_frame_assets_not_exported", True),
+                    ("human_annotation_missing", True),
+                    ("model_training_permission_not_confirmed", not training_allowed),
+                ] if blocked
+            ],
+        },
+        "annotation_guidelines": [
+            "Separate observable facts from interpretation and causal hypotheses.",
+            "Every hook, story, and visual label must cite timestamped evidence.",
+            "Do not infer why a clip received views from view count alone.",
+            "Keep views and plays as distinct platform-native metrics.",
+            "Do not infer sensitive traits or identify people.",
+            "Do not use this template as a training label until human-reviewed.",
+        ],
+    }
 
 
 def detect_local_devices(
@@ -682,12 +880,15 @@ class LocalFeatureRunner:
         self.instagram_session_username = instagram_session_username
         self.instagram_session_file = instagram_session_file
         self.dry_run = dry_run
-        self.store = LocalFeatureStore(self.state_db)
         self.devices = detect_local_devices(device, ocr_device)
+        # Validate remote access before opening persistent SQLite resources.
         self.publisher = (
-            GitHubFeaturePublisher(destination_repo, destination_branch, self.destination_prefix, token)
+            GitHubFeaturePublisher(
+                destination_repo, destination_branch, self.destination_prefix, token
+            )
             if token else None
         )
+        self.store = LocalFeatureStore(self.state_db)
         self.gpu_semaphore = Semaphore(1)
         self.ledger = StageLedger(self.state_root / "fe_v4_stage_ledger.sqlite3")
 
@@ -794,6 +995,7 @@ class LocalFeatureRunner:
                 "source": "discovered_urls_txt",
                 "download_mode": "repository_downloader",
                 "rights_status": "not_assessed",
+                "model_training_permitted": False,
             },
         )
         try:
@@ -831,6 +1033,109 @@ class LocalFeatureRunner:
             ocr_prefer_gpu=self.devices["ocr_prefer_gpu"],
             gpu_semaphore=self.gpu_semaphore,
         )
+
+        sidecar_path = media_path.with_suffix(".metadata.json")
+        acquisition_payload: dict[str, Any] = {}
+        if sidecar_path.is_file():
+            try:
+                acquisition_payload = json.loads(sidecar_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                record.setdefault("quality", {}).setdefault("warnings", []).append(
+                    f"Acquisition metadata sidecar could not be parsed: {type(exc).__name__}."
+                )
+        candidate_data = acquisition_payload.get("candidate", {})
+        candidate_meta = candidate_data.get("metadata", {})
+        platform_metadata = candidate_meta.get("platform_metadata", {})
+        upload_date = str(candidate_data.get("upload_date") or "")
+        published_at = (
+            f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:]}"
+            if re.fullmatch(r"\d{8}", upload_date)
+            else upload_date or None
+        )
+        metric_kind = platform_metadata.get(
+            "metric_kind",
+            "views" if item.platform == "youtube" else "unavailable",
+        )
+        metric_names = platform_metadata.get("metric_names", {})
+        if item.platform == "youtube":
+            metric_name = platform_metadata.get("metric_name", "view_count")
+            metric_value = platform_metadata.get(
+                "metric_value_exact_as_reported", candidate_data.get("view_count")
+            )
+        else:
+            available_metric_names = [
+                metric_names.get("views", "video_view_count")
+                for value in [platform_metadata.get("views_exact_as_reported")]
+                if value is not None
+            ] + [
+                metric_names.get("plays", "video_play_count")
+                for value in [platform_metadata.get("plays_exact_as_reported")]
+                if value is not None
+            ]
+            metric_name = "+".join(available_metric_names) or "unavailable"
+            metric_value = None
+        source_metadata = {
+            "status": "PRESENT" if candidate_data else "UNAVAILABLE",
+            "platform": item.platform,
+            "media_id": item.media_id,
+            "canonical_url": candidate_data.get("canonical_url", item.url),
+            "title": candidate_data.get("title"),
+            "description": candidate_data.get("description"),
+            "creator": candidate_data.get("creator"),
+            "hashtags": candidate_data.get("hashtags", []),
+            "upload_date": candidate_data.get("upload_date"),
+            "published_at": published_at,
+            "view_count": candidate_data.get("view_count"),
+            "play_count": candidate_data.get("play_count"),
+            "metric_source": candidate_data.get("metric_source"),
+            "platform_native_metrics": {
+                "metric_name": metric_name,
+                "metric_kind": metric_kind,
+                "metric_value": metric_value,
+                "views": platform_metadata.get(
+                    "views_exact_as_reported",
+                    platform_metadata.get("view_count_exact_as_reported"),
+                ),
+                "plays": platform_metadata.get(
+                    "plays_exact_as_reported",
+                    platform_metadata.get("play_count_exact_as_reported"),
+                ),
+                "likes": platform_metadata.get("like_count"),
+                "comments": platform_metadata.get("comment_count"),
+                "source": candidate_data.get("metric_source"),
+            },
+            "observed_at": acquisition_payload.get("downloaded_at"),
+            "acquisition": candidate_data.get("metadata", {}).get("acquisition", {}),
+            "rights_status": candidate_data.get("metadata", {}).get("rights_status", "NOT_ASSESSED"),
+            "model_training_permitted": candidate_data.get("metadata", {}).get(
+                "model_training_permitted", False
+            ),
+        }
+        record.setdefault("media", {})["source_metadata"] = source_metadata
+        record.setdefault("provenance", {})["acquisition"] = source_metadata["acquisition"]
+        record.setdefault("rights", {})["model_training_permitted"] = (
+            source_metadata["model_training_permitted"] is True
+        )
+
+        annotation_path = output_dir / f"{item.media_id}.vlm-annotation.json"
+        annotation = build_vlm_annotation_template(record)
+        annotation_path.write_text(
+            json.dumps(annotation, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        record.setdefault("artifacts", {})["vlm_annotation_template"] = {
+            "status": "UNLABELED_TEMPLATE",
+            "schema_version": annotation["schema_version"],
+            "path": str(annotation_path),
+        }
+
+        feature_path = Path(record["artifacts"]["feature_json_path"])
+        temporary_feature_path = feature_path.with_suffix(feature_path.suffix + ".tmp")
+        temporary_feature_path.write_text(
+            json.dumps(record, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        temporary_feature_path.replace(feature_path)
         return record, output_dir
 
     def run(self) -> dict[str, Any]:
@@ -1016,6 +1321,12 @@ class LocalFeatureRunner:
                     failures += 1
                     console.print(f"[red]FEATURE FAILED[/red] {item.media_id} — {exc}")
                     shutil.rmtree(download_dir, ignore_errors=True)
+                    # A failed extraction is not a pending upload: discard every
+                    # partial per-video artifact so limited laptop storage is reclaimed.
+                    partial_output_dir = (
+                        self.work_dir / "features" / item.platform / item.media_id
+                    )
+                    shutil.rmtree(partial_output_dir, ignore_errors=True)
 
         try:
             with feature_pool:
@@ -1086,7 +1397,8 @@ class LocalFeatureRunner:
         elapsed = time.monotonic() - started
         report = {
             "schema_version": "shortslm.local-feature-run.v1",
-            "pipeline_version": "4.1.3",
+            "runner_version": "4.1.4",
+            "feature_engine_version": "4.1.3",
             "input_dir": str(self.input_dir.resolve()),
             "destination_repo": self.publisher.repository,
             "destination_branch": self.publisher.branch,
@@ -1135,6 +1447,59 @@ class LocalFeatureRunner:
         return report
 
 
+def _resolve_github_token(cli_token: str | None, token_env: str) -> str:
+    """Prefer an explicit CLI token over the configured environment variable."""
+    selected = cli_token if cli_token is not None else os.environ.get(token_env, "")
+    return (selected or "").strip()
+
+
+@features_app.command("check-destination")
+def check_feature_destination(
+    github_token: str | None = typer.Option(
+        None,
+        "--github-token",
+        help="Fine-grained PAT. Overrides the token environment variable. Avoid saving tokens in shell history.",
+    ),
+    token_env: str = typer.Option("GH_TOKEN", "--token-env"),
+    github_token_prompt: bool = typer.Option(
+        False, "--github-token-prompt",
+        help="Prompt for the token without echoing or putting it in shell history.",
+    ),
+    destination_repo: str = typer.Option(
+        _DEFAULT_DESTINATION_REPO, "--destination-repo"
+    ),
+    destination_branch: str = typer.Option("main", "--destination-branch"),
+    destination_prefix: str = typer.Option(
+        _DEFAULT_DESTINATION_PREFIX, "--destination-prefix"
+    ),
+) -> None:
+    """Verify token access to the private feature repository without downloading media."""
+    token = _resolve_github_token(github_token, token_env)
+    if github_token_prompt:
+        if github_token is not None:
+            console.print("[red]Use either --github-token or --github-token-prompt, not both.[/red]")
+            raise typer.Exit(code=2)
+        token = getpass.getpass("GitHub fine-grained token (input hidden): ").strip()
+    if not token:
+        console.print(
+            f"[red]No GitHub token supplied.[/red] Pass --github-token, use "
+            f"--github-token-prompt, or set {token_env}."
+        )
+        raise typer.Exit(code=2)
+    try:
+        publisher = GitHubFeaturePublisher(
+            destination_repo, destination_branch, destination_prefix, token
+        )
+        head = publisher.get_branch_head()
+    except (ValueError, RuntimeError, requests.RequestException) as exc:
+        console.print(f"[bold red]Destination check failed:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+    console.print("[green]GitHub destination is accessible and private.[/green]")
+    console.print(f"Repository: {destination_repo}")
+    console.print(f"Branch: {destination_branch}")
+    console.print(f"Current HEAD: {head[:12]}")
+
+
 @features_app.command("run")
 def run_local_features(
     input_dir: Path = typer.Option(Path("data/discovered_urls"), "--input-dir", exists=True, file_okay=False),
@@ -1142,12 +1507,22 @@ def run_local_features(
     platform: Literal["all", "instagram", "youtube"] = typer.Option("all", "--platform"),
     download_workers: int = typer.Option(4, "--download-workers", min=1, max=16),
     feature_workers: int = typer.Option(2, "--feature-workers", min=1, max=4),
-    state_db: Path = typer.Option(Path(".shortslm/local_features_v4_1_3.sqlite3"), "--state-db"),
-    work_dir: Path = typer.Option(Path(".shortslm/local_feature_work"), "--work-dir"),
+    state_db: Path = typer.Option(Path(".shortslm/local_features_v4_1_4.sqlite3"), "--state-db"),
+    work_dir: Path = typer.Option(Path(".shortslm/local_feature_work_v4_1_4"), "--work-dir"),
     destination_repo: str = typer.Option(_DEFAULT_DESTINATION_REPO, "--destination-repo"),
     destination_branch: str = typer.Option("main", "--destination-branch"),
     destination_prefix: str = typer.Option(_DEFAULT_DESTINATION_PREFIX, "--destination-prefix"),
     token_env: str = typer.Option("GH_TOKEN", "--token-env"),
+    github_token: str | None = typer.Option(
+        None,
+        "--github-token",
+        help="Fine-grained PAT. Overrides the environment token; it may be saved in shell history/process arguments.",
+    ),
+    github_token_prompt: bool = typer.Option(
+        False,
+        "--github-token-prompt",
+        help="Prompt for the token without echoing or putting it in shell history.",
+    ),
     asr_model: str = typer.Option("large-v3-turbo", "--asr-model"),
     device: Literal["auto", "cuda", "cpu"] = typer.Option("auto", "--device"),
     asr_timeout_seconds: int = typer.Option(300, "--asr-timeout-seconds", min=30, max=3600),
@@ -1168,44 +1543,55 @@ def run_local_features(
     dry_run: bool = typer.Option(False, "--dry-run"),
 ) -> None:
     """Process the next N unique URLs, publish each clip, then clean local media/features."""
-    token = os.environ.get(token_env)
+    token = _resolve_github_token(github_token, token_env)
+    if github_token_prompt:
+        if github_token is not None:
+            console.print("[red]Use either --github-token or --github-token-prompt, not both.[/red]")
+            raise typer.Exit(code=2)
+        token = getpass.getpass("GitHub fine-grained token (input hidden): ").strip()
     if not dry_run and not token:
         console.print(
-            f"[red]Missing GitHub token.[/red] Set {token_env} in PowerShell. "
-            "It must have Contents: read/write access to the private destination repository."
+            f"[red]Missing GitHub token.[/red] Pass --github-token, use "
+            f"--github-token-prompt, or set {token_env}. "
+            "The token must access the private destination repository with Contents: Read and write."
         )
         raise typer.Exit(code=2)
     for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ.setdefault(key, "1")
-    runner = LocalFeatureRunner(
-        input_dir=input_dir, limit=limit, platform=platform,
-        download_workers=download_workers, feature_workers=feature_workers,
-        state_db=state_db, work_dir=work_dir,
-        destination_repo=destination_repo, destination_branch=destination_branch,
-        destination_prefix=destination_prefix, token=token or "",
-        asr_model=asr_model, device=device,
-        asr_timeout_seconds=asr_timeout_seconds, cpu_threads=cpu_threads,
-        max_duration_seconds=max_duration_seconds, max_file_size_mb=max_file_size_mb,
-        ocr_max_frames=ocr_max_frames,
-        ocr_device=ocr_device,
-        retry_failed=retry_failed,
-        instagram_session_username=instagram_session_username,
-        instagram_session_file=instagram_session_file, dry_run=dry_run,
-    )
+    runner: LocalFeatureRunner | None = None
     try:
+        runner = LocalFeatureRunner(
+            input_dir=input_dir, limit=limit, platform=platform,
+            download_workers=download_workers, feature_workers=feature_workers,
+            state_db=state_db, work_dir=work_dir,
+            destination_repo=destination_repo, destination_branch=destination_branch,
+            destination_prefix=destination_prefix, token=token,
+            asr_model=asr_model, device=device,
+            asr_timeout_seconds=asr_timeout_seconds, cpu_threads=cpu_threads,
+            max_duration_seconds=max_duration_seconds, max_file_size_mb=max_file_size_mb,
+            ocr_max_frames=ocr_max_frames,
+            ocr_device=ocr_device,
+            retry_failed=retry_failed,
+            instagram_session_username=instagram_session_username,
+            instagram_session_file=instagram_session_file, dry_run=dry_run,
+        )
         report = runner.run()
     except (OSError, ValueError, RuntimeError, requests.RequestException) as exc:
-        console.print(f"[bold red]Local feature pipeline failed:[/bold red] {type(exc).__name__}: {exc}")
+        console.print(
+            f"[bold red]Local feature pipeline failed:[/bold red] "
+            f"{type(exc).__name__}: {exc}"
+        )
         raise typer.Exit(code=2) from exc
     finally:
-        runner.close()
+        if runner is not None:
+            runner.close()
     if report.get("failed_or_pending_this_run", 0):
         raise typer.Exit(code=1)
 
 
 @features_app.command("status")
 def local_feature_status(
-    state_db: Path = typer.Option(Path(".shortslm/local_features_v4_1_3.sqlite3"), "--state-db"),
+    state_db: Path = typer.Option(Path(".shortslm/local_features_v4_1_4.sqlite3"), "--state-db"),
 ) -> None:
     """Show local completion and pending-upload counts."""
     store = LocalFeatureStore(state_db)
