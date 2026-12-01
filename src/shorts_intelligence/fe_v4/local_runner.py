@@ -1030,7 +1030,7 @@ class LocalFeatureRunner:
         upload_date = str(candidate_data.get("upload_date") or "")
         published_at = (
             f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:]}"
-            if re.fullmatch(r"\\d{8}", upload_date)
+            if re.fullmatch(r"\d{8}", upload_date)
             else upload_date or None
         )
         metric_kind = platform_metadata.get(
