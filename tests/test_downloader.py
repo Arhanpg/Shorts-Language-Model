@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 from shorts_intelligence.discovery.downloader import _download_instagram, _download_with_ytdlp
