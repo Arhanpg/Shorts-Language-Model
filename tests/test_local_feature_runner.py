@@ -7,6 +7,7 @@ from types import ModuleType, SimpleNamespace
 from typer.main import get_command
 
 from shorts_intelligence.cli import app
+from shorts_intelligence.fe_v4 import local_runner
 from shorts_intelligence.fe_v4.local_runner import (
     GitHubFeaturePublisher,
     LocalFeatureStore,
@@ -394,3 +395,121 @@ def test_build_upload_files_includes_vlm_annotation_and_sanitizes_path(tmp_path)
     assert "path" not in feature_payload["artifacts"]["vlm_annotation_template"]
     assert feature_payload["artifacts"]["vlm_annotation_template"]["remote_path"] == remote
     assert str(tmp_path) not in json.dumps(feature_payload)
+
+
+def test_extract_one_preserves_download_metadata_and_writes_annotation_template(
+    monkeypatch, tmp_path
+):
+    item = URLItem(
+        "youtube",
+        "AbCdEf12345",
+        "https://www.youtube.com/shorts/AbCdEf12345",
+    )
+    media_path = tmp_path / "downloads" / "clip.mp4"
+    media_path.parent.mkdir()
+    media_path.write_bytes(b"mp4")
+    sidecar_path = media_path.with_suffix(".metadata.json")
+    sidecar_path.write_text(json.dumps({
+        "downloaded_at": "2026-12-01T12:00:00+00:00",
+        "candidate": {
+            "platform": "youtube",
+            "source_id": item.media_id,
+            "canonical_url": item.url,
+            "title": "Example title",
+            "description": "A short with #hook",
+            "creator": "ExampleCreator",
+            "hashtags": ["hook"],
+            "upload_date": "20261130",
+            "view_count": 100000,
+            "play_count": None,
+            "metric_source": "yt-dlp:view_count",
+            "metadata": {
+                "rights_status": "not_assessed",
+                "model_training_permitted": False,
+                "acquisition": {
+                    "extractor": "yt-dlp",
+                    "observed_at": "2026-12-01T12:00:00+00:00",
+                },
+                "platform_metadata": {
+                    "metric_name": "view_count",
+                    "metric_kind": "views",
+                    "metric_value_exact_as_reported": 100000,
+                    "view_count_exact_as_reported": 100000,
+                    "play_count_exact_as_reported": None,
+                    "like_count": 1200,
+                    "comment_count": 75,
+                },
+            },
+        },
+    }), encoding="utf-8")
+
+    runner = local_runner.LocalFeatureRunner.__new__(
+        local_runner.LocalFeatureRunner
+    )
+    runner.work_dir = tmp_path / "feature_work"
+    runner.ledger = object()
+    runner.max_duration_seconds = 180.0
+    runner.max_file_size_mb = 1000
+    runner.asr_model = "large-v3-turbo"
+    runner.devices = {"asr_device": "cuda", "ocr_prefer_gpu": False}
+    runner.asr_timeout_seconds = 300
+    runner.cpu_threads = 2
+    runner.ocr_max_frames = 12
+    runner.gpu_semaphore = __import__("threading").Semaphore(1)
+
+    def fake_extract(*_args, **_kwargs):
+        output_dir = runner.work_dir / "features" / item.platform / item.media_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        feature_path = output_dir / "clip.fe-v4.json"
+        record = {
+            "schema_version": "4.1.3",
+            "media": {
+                "platform": item.platform,
+                "media_id": item.media_id,
+                "sha256": "a" * 64,
+                "duration_ms": 12000,
+            },
+            "provenance": {},
+            "rights": {
+                "status": "NOT_ASSESSED",
+                "model_training_permitted": False,
+            },
+            "features": {"hook_first_speech_s": {"value": 0.4}},
+            "modalities": {"asr": {"status": "complete"}, "ocr": {"status": "complete"}},
+            "events": [
+                {
+                    "event_id": "speech_00000",
+                    "event_type": "speech_segment",
+                    "modality": "audio",
+                }
+            ],
+            "artifacts": {
+                "feature_json_path": str(feature_path),
+                "tier_a": {"status": "unavailable"},
+                "tier_b": {"path": str(output_dir / "clip.sfdl.json")},
+            },
+        }
+        feature_path.write_text(json.dumps(record), encoding="utf-8")
+        return record
+
+    monkeypatch.setattr(local_runner, "extract_v4", fake_extract)
+    record, output_dir = runner._extract_one(item, media_path)
+
+    source = record["media"]["source_metadata"]
+    assert source["title"] == "Example title"
+    assert source["creator"] == "ExampleCreator"
+    assert source["published_at"] == "2026-11-30"
+    assert source["platform_native_metrics"]["metric_kind"] == "views"
+    assert source["platform_native_metrics"]["metric_value"] == 100000
+    assert record["rights"]["model_training_permitted"] is False
+    template_path = Path(record["artifacts"]["vlm_annotation_template"]["path"])
+    assert template_path.is_file()
+    template = json.loads(template_path.read_text(encoding="utf-8"))
+    assert template["annotation"]["status"] == "UNLABELED"
+    assert template["clip"]["metrics"]["metric_kind"] == "views"
+    assert template["training_eligibility"]["eligible_for_finetuning"] is False
+    updated_feature = json.loads(
+        Path(record["artifacts"]["feature_json_path"]).read_text(encoding="utf-8")
+    )
+    assert updated_feature["media"]["source_metadata"]["view_count"] == 100000
+    assert output_dir.is_dir()
