@@ -678,12 +678,20 @@ class LocalFeatureRunner:
         self.store.close()
 
     def _update_remote_head(self, commit_sha: str | None) -> None:
+        """Best-effort acceleration hint; publication success is tracked separately."""
         if self.publisher is None:
             return
-        head = commit_sha or self.publisher.get_branch_head()
-        if head:
-            self.store.set_meta(
-                f"remote_head:{self.publisher.repository}:{self.publisher.branch}", head
+        try:
+            head = commit_sha or self.publisher.get_branch_head()
+            if head:
+                self.store.set_meta(
+                    f"remote_head:{self.publisher.repository}:{self.publisher.branch}", head
+                )
+        except Exception as exc:
+            # Never turn a confirmed remote upload into a failed/pending local job
+            # because an optional HEAD-cache update could not be recorded.
+            console.print(
+                f"[yellow]Remote HEAD cache update deferred; next run will rescan GitHub:[/yellow] {exc}"
             )
 
     def _sync_remote_inventory(self) -> tuple[int, bool]:
