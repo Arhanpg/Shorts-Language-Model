@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 from shorts_intelligence.fe_v4 import local_runner
+from typer.testing import CliRunner
+
+from shorts_intelligence.cli import app
 from shorts_intelligence.fe_v4.local_runner import (
     GitHubFeaturePublisher,
     LocalFeatureStore,
@@ -247,9 +249,6 @@ def test_gpu_device_roles_can_be_explicitly_swapped(monkeypatch):
 
 
 def test_local_cli_feature_commands_are_registered():
-    from typer.testing import CliRunner
-    from shorts_intelligence.cli import app
-
     result = CliRunner().invoke(app, ["features", "run", "--help"])
     assert result.exit_code == 0
     assert "--destination-repo" in result.stdout
