@@ -349,9 +349,6 @@ class GitHubFeaturePublisher:
         if not self.get_branch_head():
             raise RuntimeError(f"Destination branch {self.branch!r} does not exist or is inaccessible.")
 
-    @staticmethod
-    def _git_blob_sha(raw: bytes) -> str:
-        return hashlib.sha1(f"blob {len(raw)}\0".encode("ascii") + raw).hexdigest()
 
     def _contents_url(self, path: str) -> str:
         encoded = "/".join(quote(part, safe="") for part in path.split("/"))
@@ -848,11 +845,15 @@ class LocalFeatureRunner:
                 continue
             if item_status == "failed" and not self.retry_failed:
                 continue
-            if remote_tree_truncated and self.publisher is not None and len(selected) < self.limit:
-                if self.publisher.has_feature(item.platform, item.media_id):
-                    self.store.seed_remote_completed(item)
-                    skipped_completed += 1
-                    continue
+            if (
+                remote_tree_truncated
+                and self.publisher is not None
+                and len(selected) < self.limit
+                and self.publisher.has_feature(item.platform, item.media_id)
+            ):
+                self.store.seed_remote_completed(item)
+                skipped_completed += 1
+                continue
             selected.append(item)
             if len(selected) >= self.limit:
                 break
