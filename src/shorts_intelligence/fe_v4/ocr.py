@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -54,50 +55,136 @@ def resolve_ocr_language(
     )
 
 
+def _decode_frame_with_ffmpeg(
+    video_path: Path,
+    timestamp_seconds: float,
+) -> np.ndarray | None:
+    """Fallback decoder for MP4s OpenCV cannot seek/decode reliably."""
+    try:
+        result = subprocess.run(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                f"{timestamp_seconds:.3f}",
+                "-i",
+                str(video_path),
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "png",
+                "pipe:1",
+            ],
+            check=False,
+            capture_output=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0 or not result.stdout:
+        return None
+    encoded = np.frombuffer(result.stdout, dtype=np.uint8)
+    frame = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
+    return frame if frame is not None and frame.size else None
+
+
 def _sample_frames(
     video_path: Path | str, duration_seconds: float, max_frames: int
 ) -> tuple[list[tuple[FrameEvidence, np.ndarray]], list[str]]:
-    """Seek to evenly distributed timestamps without decoding every source frame."""
+    """Sample representative timestamps using OpenCV, with FFmpeg decode fallback."""
     if max_frames < 1:
         raise ValueError("max_frames must be at least 1")
     if duration_seconds <= 0:
         raise ValueError("duration_seconds must be positive")
+
+    path = Path(video_path)
     count = min(max_frames, max(1, int(math.ceil(duration_seconds))))
     timestamps = (
-        [0.0] if count == 1 else
-        np.linspace(0.0, max(0.0, duration_seconds - 0.05), num=count).tolist()
+        [0.0]
+        if count == 1
+        else np.linspace(
+            0.0, max(0.0, duration_seconds - 0.05), num=count
+        ).tolist()
     )
-    capture = cv2.VideoCapture(str(video_path))
-    if not capture.isOpened():
-        raise RuntimeError(f"OpenCV could not open video for OCR: {video_path}")
-    fps = float(capture.get(cv2.CAP_PROP_FPS) or 0.0)
-    sampled, warnings = [], []
+
+    capture = cv2.VideoCapture(str(path))
+    fps = 0.0
+    sampled: list[tuple[FrameEvidence, np.ndarray]] = []
+    warnings: list[str] = []
+    decoded_times: set[float] = set()
     try:
-        for timestamp in timestamps:
-            capture.set(cv2.CAP_PROP_POS_MSEC, float(timestamp) * 1000.0)
-            ok, frame = capture.read()
-            if not ok or frame is None or frame.size == 0:
-                warnings.append(f"Could not decode OCR sample at {timestamp:.3f}s.")
-                continue
-            frame_index = int(round(timestamp * fps)) if fps > 0 else len(sampled)
-            reasons = ["uniform_sample"]
-            if timestamp <= 3.0:
-                reasons.append("hook_window")
-            sampled.append((
-                FrameEvidence(
-                    timestamp_seconds=float(timestamp),
-                    frame_index=max(0, frame_index),
-                    reason=reasons,
-                    motion_score=0.0,
-                ),
-                frame,
-            ))
+        if capture.isOpened():
+            fps = float(capture.get(cv2.CAP_PROP_FPS) or 0.0)
+            for timestamp in timestamps:
+                capture.set(
+                    cv2.CAP_PROP_POS_MSEC,
+                    float(timestamp) * 1000.0,
+                )
+                ok, frame = capture.read()
+                if not ok or frame is None or frame.size == 0:
+                    continue
+                decoded_times.add(round(float(timestamp), 3))
+                frame_index = (
+                    int(round(timestamp * fps))
+                    if fps > 0
+                    else len(sampled)
+                )
+                reasons = ["uniform_sample"]
+                if timestamp <= 3.0:
+                    reasons.append("hook_window")
+                sampled.append((
+                    FrameEvidence(
+                        timestamp_seconds=float(timestamp),
+                        frame_index=max(0, frame_index),
+                        reason=reasons,
+                        motion_score=0.0,
+                    ),
+                    frame,
+                ))
     finally:
         capture.release()
-    if not sampled:
-        raise RuntimeError("OCR sampler could not decode any frames from this video.")
-    return sampled, warnings
 
+    # Some downloadable MP4s expose a valid video stream to FFmpeg/ffprobe
+    # while OpenCV's random-access seek returns no frames. Retry only missing
+    # timestamps through FFmpeg; do not decode the whole video.
+    for index, timestamp in enumerate(timestamps):
+        if round(float(timestamp), 3) in decoded_times:
+            continue
+        frame = _decode_frame_with_ffmpeg(path, float(timestamp))
+        if frame is None:
+            warnings.append(
+                f"Could not decode OCR sample at {timestamp:.3f}s with OpenCV or FFmpeg."
+            )
+            continue
+        reasons = ["uniform_sample", "ffmpeg_decode_fallback"]
+        if timestamp <= 3.0:
+            reasons.append("hook_window")
+        frame_index = (
+            int(round(timestamp * fps))
+            if fps > 0
+            else index
+        )
+        sampled.append((
+            FrameEvidence(
+                timestamp_seconds=float(timestamp),
+                frame_index=max(0, frame_index),
+                reason=reasons,
+                motion_score=0.0,
+            ),
+            frame,
+        ))
+
+    sampled.sort(key=lambda item: item[0].timestamp_seconds)
+    if not sampled:
+        raise RuntimeError(
+            "OCR sampler could not decode any frames with OpenCV or FFmpeg."
+        )
+    return sampled, warnings
 
 def extract_ocr_features(
     video_path: Path | str,
