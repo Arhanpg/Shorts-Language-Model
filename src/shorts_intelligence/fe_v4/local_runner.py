@@ -619,6 +619,11 @@ def build_upload_files(
         safe_artifacts["tier_b"]["remote_path"] = remotes["tier_b"]
     annotation = artifacts.get("vlm_annotation_template", {})
     remote_annotation = f"{base}.vlm-annotation.json"
+    annotation_path = Path(annotation.get("path", ""))
+    if annotation and not annotation_path.is_file():
+        raise FileNotFoundError(
+            "VLM annotation template is declared in the feature record but its file is missing."
+        )
     if isinstance(safe_artifacts.get("vlm_annotation_template"), dict):
         safe_artifacts["vlm_annotation_template"].pop("path", None)
         safe_artifacts["vlm_annotation_template"]["remote_path"] = remote_annotation
@@ -629,7 +634,6 @@ def build_upload_files(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     files[remotes["tier_b"]] = tier_b
-    annotation_path = Path(annotation.get("path", ""))
     if annotation_path.is_file():
         files[remote_annotation] = annotation_path
     files[remotes["feature"]] = safe_feature
@@ -1050,18 +1054,26 @@ class LocalFeatureRunner:
         )
         metric_kind = platform_metadata.get(
             "metric_kind",
-            "views_and_plays" if item.platform == "instagram" else "views",
+            "views" if item.platform == "youtube" else "unavailable",
         )
-        metric_name = platform_metadata.get(
-            "metric_name",
-            "view_count" if item.platform == "youtube" else "video_view_count+video_play_count",
-        )
-        metric_value = platform_metadata.get(
-            "metric_value_exact_as_reported",
-            candidate_data.get("view_count")
-            if item.platform == "youtube"
-            else None,
-        )
+        metric_names = platform_metadata.get("metric_names", {})
+        if item.platform == "youtube":
+            metric_name = platform_metadata.get("metric_name", "view_count")
+            metric_value = platform_metadata.get(
+                "metric_value_exact_as_reported", candidate_data.get("view_count")
+            )
+        else:
+            available_metric_names = [
+                metric_names.get("views", "video_view_count")
+                for value in [platform_metadata.get("views_exact_as_reported")]
+                if value is not None
+            ] + [
+                metric_names.get("plays", "video_play_count")
+                for value in [platform_metadata.get("plays_exact_as_reported")]
+                if value is not None
+            ]
+            metric_name = "+".join(available_metric_names) or "unavailable"
+            metric_value = None
         source_metadata = {
             "status": "PRESENT" if candidate_data else "UNAVAILABLE",
             "platform": item.platform,
