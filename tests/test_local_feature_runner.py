@@ -7,7 +7,6 @@ from types import ModuleType, SimpleNamespace
 from typer.testing import CliRunner
 
 from shorts_intelligence.cli import app
-from shorts_intelligence.fe_v4 import local_runner
 from shorts_intelligence.fe_v4.local_runner import (
     GitHubFeaturePublisher,
     LocalFeatureStore,
