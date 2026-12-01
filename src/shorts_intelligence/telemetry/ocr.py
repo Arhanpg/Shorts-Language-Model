@@ -23,7 +23,7 @@ class OCRError(RuntimeError):
 # thread: this avoids reloading weights on every clip without sharing one mutable
 # predictor across concurrent inference threads.
 _ENGINE_LOCAL = threading.local()
-_MAX_CACHED_ENGINES_PER_THREAD = 2
+_MAX_CACHED_ENGINES_PER_THREAD = 3
 
 
 def _cached_paddle_engine(
@@ -320,42 +320,10 @@ def run_ocr(
         chosen_map.values(), key=lambda item: item[0].timestamp_seconds
     )[:max_frames]
 
-    if language is None and ocr_version is None:
-        try:
-            from vidtrace.vision.ocr import PaddleOCREngine
-    
-            engine = PaddleOCREngine(prefer_gpu=prefer_gpu)
-            spans: list[OCRSpan] = []
-            try:
-                for evidence, image in chosen:
-                    boxes, _variant = engine.run(image)
-                    for box in boxes:
-                        text = str(box.text).strip()
-                        if not text:
-                            continue
-                        spans.append(OCRSpan(
-                            timestamp_seconds=evidence.timestamp_seconds,
-                            text=text,
-                            confidence=min(1.0, max(0.0, float(box.confidence))),
-                            bbox_xyxy=[
-                                int(box.x1), int(box.y1), int(box.x2), int(box.y2)
-                            ],
-                            engine="vidtrace-paddleocr",
-                            frame_index=evidence.frame_index,
-                        ))
-                actual_device = str(getattr(engine, "device", "unknown")).replace(":", "-")
-                return _enrich_ocr_spans(spans, chosen, confidence_threshold), f"vidtrace-paddleocr-{actual_device}"
-            finally:
-                close = getattr(engine, "close", None)
-                if callable(close):
-                    close()
-        except ImportError:
-            pass
-        except Exception as exc:
-            raise OCRError(
-                f"VidTrace PaddleOCR adapter failed: {type(exc).__name__}: {exc}"
-            ) from exc
-    
+    # Always use the direct PaddleOCR API below. The previous VidTrace wrapper
+    # instantiated a fresh model for each video and inferred each frame one by
+    # one, defeating model reuse and batching on the long-running Colab workers.
+
     try:
         from paddleocr import PaddleOCR
     except ImportError as exc:
