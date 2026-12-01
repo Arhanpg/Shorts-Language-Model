@@ -1,4 +1,4 @@
-"""Frame sampling and OCR feature extraction for ShortsLM-FE v4.1."""
+"""Frame sampling and OCR feature extraction for ShortsLM-FE v4.1.2."""
 from __future__ import annotations
 
 import math
@@ -120,7 +120,7 @@ def _sample_frames(
     try:
         if capture.isOpened():
             fps = float(capture.get(cv2.CAP_PROP_FPS) or 0.0)
-            for timestamp in timestamps:
+            for sample_index, timestamp in enumerate(timestamps):
                 capture.set(
                     cv2.CAP_PROP_POS_MSEC,
                     float(timestamp) * 1000.0,
@@ -132,7 +132,7 @@ def _sample_frames(
                 frame_index = (
                     int(round(timestamp * fps))
                     if fps > 0
-                    else len(sampled)
+                    else sample_index
                 )
                 reasons = ["uniform_sample"]
                 if timestamp <= 3.0:
