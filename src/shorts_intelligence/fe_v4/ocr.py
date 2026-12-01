@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from shorts_intelligence.schemas import FrameEvidence
-from shorts_intelligence.telemetry.ocr import run_ocr, _normalized_box_union_area
+from shorts_intelligence.telemetry.ocr import _normalized_box_union_area, run_ocr
 
 _LANGUAGE_MODELS: dict[str, tuple[str, str | None]] = {
     "en": ("en", None), "english": ("en", None),
