@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -34,6 +35,72 @@ def _is_access_or_transport_failure(error: BaseException) -> bool:
         "timed out", "timeout", "connection reset", "connection refused",
     )
     return any(marker in message for marker in markers)
+
+
+def _safe_nonnegative_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if number >= 0 else None
+
+
+def _hashtags_from_text(text: str | None) -> list[str]:
+    if not text:
+        return []
+    return list(dict.fromkeys(
+        match.group(1).casefold()
+        for match in re.finditer(r"(?<![\w#])#([\w]+)", text, flags=re.UNICODE)
+    ))
+
+
+def _capture_youtube_metadata(
+    candidate: DiscoveredCandidate,
+    info: dict[str, Any],
+) -> None:
+    """Keep platform-native public metadata; never relabel counts as engagement truth."""
+    candidate.title = str(info.get("title") or candidate.title or "") or None
+    candidate.description = str(info.get("description") or candidate.description or "") or None
+    candidate.creator = str(
+        info.get("uploader") or info.get("channel") or info.get("creator") or candidate.creator or ""
+    ) or None
+    views = _safe_nonnegative_int(info.get("view_count"))
+    if views is not None:
+        candidate.view_count = views
+    duration = info.get("duration")
+    try:
+        if duration is not None and float(duration) > 0:
+            candidate.duration_seconds = float(duration)
+    except (TypeError, ValueError):
+        pass
+    upload_date = str(info.get("upload_date") or "")
+    if re.fullmatch(r"\d{8}", upload_date):
+        candidate.upload_date = upload_date
+    tags = info.get("tags") or []
+    candidate.hashtags = list(dict.fromkeys([
+        *candidate.hashtags,
+        *[str(tag).lstrip("#").casefold() for tag in tags if str(tag).strip()],
+        *_hashtags_from_text(candidate.description),
+    ]))
+    candidate.metadata.update({
+        "acquisition": {
+            "extractor": "yt-dlp",
+            "extractor_key": info.get("extractor_key") or info.get("extractor"),
+            "source_webpage_url": info.get("webpage_url") or str(candidate.canonical_url),
+            "observed_at": datetime.now(UTC).isoformat(),
+        },
+        "platform_metadata": {
+            "view_count_exact_as_reported": views,
+            "like_count": _safe_nonnegative_int(info.get("like_count")),
+            "comment_count": _safe_nonnegative_int(info.get("comment_count")),
+            "age_limit": _safe_nonnegative_int(info.get("age_limit")),
+            "language": info.get("language"),
+            "categories": info.get("categories") or [],
+            "tags": [str(tag) for tag in tags if str(tag).strip()],
+        },
+    })
 
 
 def _write_metadata(candidate: DiscoveredCandidate, path: Path) -> None:
@@ -79,6 +146,7 @@ def _download_with_ytdlp(candidate: DiscoveredCandidate, output_dir: Path) -> Pa
             info = ydl.extract_info(str(candidate.canonical_url), download=True)
             if not isinstance(info, dict):
                 raise DownloadError("yt-dlp returned no video information.")
+            _capture_youtube_metadata(candidate, info)
             requested = info.get("requested_downloads") or []
             candidate_paths = [
                 Path(item["filepath"]) for item in requested
@@ -137,6 +205,38 @@ def _download_instagram(
             post = instaloader.Post.from_shortcode(loader.context, candidate.source_id)
             if not post.is_video:
                 raise DownloadError("Instagram item is not a video Reel.")
+            caption = str(getattr(post, "caption", None) or "")
+            owner = getattr(post, "owner_username", None)
+            if caption:
+                candidate.description = caption
+            if owner:
+                candidate.creator = str(owner)
+            play_count = _safe_nonnegative_int(
+                getattr(post, "video_view_count", None)
+            )
+            if play_count is not None:
+                candidate.play_count = play_count
+            duration = getattr(post, "video_duration", None)
+            try:
+                if duration is not None and float(duration) > 0:
+                    candidate.duration_seconds = float(duration)
+            except (TypeError, ValueError):
+                pass
+            date_utc = getattr(post, "date_utc", None)
+            if date_utc is not None and hasattr(date_utc, "strftime"):
+                candidate.upload_date = date_utc.strftime("%Y%m%d")
+            candidate.hashtags = list(dict.fromkeys([
+                *candidate.hashtags, *_hashtags_from_text(caption)
+            ]))
+            candidate.metadata.update({
+                "acquisition": {
+                    "extractor": "instaloader",
+                    "observed_at": datetime.now(UTC).isoformat(),
+                },
+                "platform_metadata": {
+                    "play_count_exact_as_reported": play_count,
+                },
+            })
             loader.download_post(post, target=candidate.source_id)
         except DownloadError:
             raise
@@ -152,6 +252,10 @@ def _download_instagram(
         source = max(videos, key=lambda p: p.stat().st_size)
         target = output_dir / f"instagram_{candidate.source_id}.mp4"
         shutil.copy2(source, target)
+        candidate.metadata.setdefault("acquisition", {}).update({
+            "extractor": "gallery-dl",
+            "observed_at": datetime.now(UTC).isoformat(),
+        })
         return target
 
 
