@@ -5,7 +5,7 @@ from types import ModuleType, SimpleNamespace
 
 import numpy as np
 
-from shorts_intelligence.schemas import FrameEvidence
+from shorts_intelligence.schemas import FrameEvidence, OCRSpan
 from shorts_intelligence.telemetry.ocr import run_ocr
 
 
