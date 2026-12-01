@@ -47,6 +47,25 @@ def _safe_nonnegative_int(value: Any) -> int | None:
     return number if number >= 0 else None
 
 
+def _safe_attribute(
+    obj: Any,
+    name: str,
+    *,
+    candidate: DiscoveredCandidate | None = None,
+) -> Any:
+    """Read optional source metadata without turning a missing field into a download failure."""
+    try:
+        return getattr(obj, name, None)
+    except Exception as exc:
+        if candidate is not None:
+            warnings = candidate.metadata.setdefault("metadata_warnings", [])
+            if isinstance(warnings, list):
+                warnings.append(
+                    f"Optional Instaloader field {name} unavailable: {type(exc).__name__}."
+                )
+        return None
+
+
 def _hashtags_from_text(text: str | None) -> list[str]:
     if not text:
         return []
@@ -209,32 +228,40 @@ def _download_instagram(
             post = instaloader.Post.from_shortcode(loader.context, candidate.source_id)
             if not post.is_video:
                 raise DownloadError("Instagram item is not a video Reel.")
-            caption = str(getattr(post, "caption", None) or "")
+            caption = str(_safe_attribute(post, "caption", candidate=candidate) or "")
             accessibility_caption = str(
-                getattr(post, "accessibility_caption", None) or ""
+                _safe_attribute(post, "accessibility_caption", candidate=candidate) or ""
             )
-            title = str(getattr(post, "title", None) or "")
-            owner = getattr(post, "owner_username", None)
+            title = str(_safe_attribute(post, "title", candidate=candidate) or "")
+            owner = _safe_attribute(post, "owner_username", candidate=candidate)
             if caption:
                 candidate.description = caption
             if title:
                 candidate.title = title
             if owner:
                 candidate.creator = str(owner)
-            like_count = _safe_nonnegative_int(getattr(post, "likes", None))
-            comment_count = _safe_nonnegative_int(getattr(post, "comments", None))
+            like_count = _safe_nonnegative_int(
+                _safe_attribute(post, "likes", candidate=candidate)
+            )
+            comment_count = _safe_nonnegative_int(
+                _safe_attribute(post, "comments", candidate=candidate)
+            )
             view_count = _safe_nonnegative_int(
-                getattr(post, "video_view_count", None)
+                _safe_attribute(post, "video_view_count", candidate=candidate)
             )
             play_count = _safe_nonnegative_int(
-                getattr(post, "video_play_count", None)
+                _safe_attribute(post, "video_play_count", candidate=candidate)
             )
             if view_count is not None:
                 candidate.view_count = view_count
             if play_count is not None:
                 candidate.play_count = play_count
-            if view_count is not None or play_count is not None:
+            if view_count is not None and play_count is not None:
                 candidate.metric_source = "instaloader:video_view_count+video_play_count"
+            elif view_count is not None:
+                candidate.metric_source = "instaloader:video_view_count"
+            elif play_count is not None:
+                candidate.metric_source = "instaloader:video_play_count"
             duration = getattr(post, "video_duration", None)
             try:
                 if duration is not None and float(duration) > 0:
@@ -257,7 +284,15 @@ def _download_instagram(
                         "views": "video_view_count",
                         "plays": "video_play_count",
                     },
-                    "metric_kind": "views_and_plays",
+                    "metric_kind": (
+                        "views_and_plays"
+                        if view_count is not None and play_count is not None
+                        else "views"
+                        if view_count is not None
+                        else "plays"
+                        if play_count is not None
+                        else "unavailable"
+                    ),
                     "views_exact_as_reported": view_count,
                     "plays_exact_as_reported": play_count,
                     "view_count_exact_as_reported": view_count,
