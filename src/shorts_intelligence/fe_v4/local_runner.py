@@ -602,6 +602,11 @@ def build_upload_files(
     if isinstance(safe_artifacts.get("tier_b"), dict):
         safe_artifacts["tier_b"].pop("path", None)
         safe_artifacts["tier_b"]["remote_path"] = remotes["tier_b"]
+    annotation = artifacts.get("vlm_annotation_template", {})
+    remote_annotation = f"{base}.vlm-annotation.json"
+    if isinstance(safe_artifacts.get("vlm_annotation_template"), dict):
+        safe_artifacts["vlm_annotation_template"].pop("path", None)
+        safe_artifacts["vlm_annotation_template"]["remote_path"] = remote_annotation
     safe_artifacts.pop("feature_json_path", None)
     safe_artifacts["feature_json_remote_path"] = remotes["feature"]
     safe_feature = output_dir / "upload.fe-v4.json"
@@ -609,13 +614,8 @@ def build_upload_files(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     files[remotes["tier_b"]] = tier_b
-    annotation = artifacts.get("vlm_annotation_template", {})
     annotation_path = Path(annotation.get("path", ""))
     if annotation_path.is_file():
-        remote_annotation = f"{base}.vlm-annotation.json"
-        if isinstance(safe_artifacts.get("vlm_annotation_template"), dict):
-            safe_artifacts["vlm_annotation_template"].pop("path", None)
-            safe_artifacts["vlm_annotation_template"]["remote_path"] = remote_annotation
         files[remote_annotation] = annotation_path
     files[remotes["feature"]] = safe_feature
     return files
@@ -1442,7 +1442,7 @@ def run_local_features(
     platform: Literal["all", "instagram", "youtube"] = typer.Option("all", "--platform"),
     download_workers: int = typer.Option(4, "--download-workers", min=1, max=16),
     feature_workers: int = typer.Option(2, "--feature-workers", min=1, max=4),
-    state_db: Path = typer.Option(Path(".shortslm/local_features_v4_1_3.sqlite3"), "--state-db"),
+    state_db: Path = typer.Option(Path(".shortslm/local_features_v4_1_4.sqlite3"), "--state-db"),
     work_dir: Path = typer.Option(Path(".shortslm/local_feature_work_v4_1_4"), "--work-dir"),
     destination_repo: str = typer.Option(_DEFAULT_DESTINATION_REPO, "--destination-repo"),
     destination_branch: str = typer.Option("main", "--destination-branch"),
@@ -1526,7 +1526,7 @@ def run_local_features(
 
 @features_app.command("status")
 def local_feature_status(
-    state_db: Path = typer.Option(Path(".shortslm/local_features_v4_1_3.sqlite3"), "--state-db"),
+    state_db: Path = typer.Option(Path(".shortslm/local_features_v4_1_4.sqlite3"), "--state-db"),
 ) -> None:
     """Show local completion and pending-upload counts."""
     store = LocalFeatureStore(state_db)
