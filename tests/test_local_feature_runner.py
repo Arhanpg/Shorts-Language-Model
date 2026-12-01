@@ -188,7 +188,7 @@ def test_publisher_refuses_public_destination():
     class PublicSession(FakeGitHubSession):
         def request(self, method, url, **kwargs):
             self.calls.append((method, url, kwargs))
-            if method == "GET" and url.endswith("/repos/Arhanpg/ShortsLM-Personal-Features"):
+            if method == "GET" and url.endswith("/repos/Arhanpg/ShortsLM-Personal-Features/"):
                 return FakeResponse(200, {"private": False})
             raise AssertionError("Public repo validation must stop before branch access.")
 
@@ -250,6 +250,6 @@ def test_gpu_device_roles_can_be_explicitly_swapped(monkeypatch):
 def test_local_cli_feature_commands_are_registered():
     result = CliRunner().invoke(app, ["features", "run", "--help"])
     assert result.exit_code == 0
-    assert "--destination-repo" in result.stdout
-    assert "--input-dir" in result.stdout
-    assert "--limit" in result.stdout
+    assert "--destination-repo" in result.output
+    assert "--input-dir" in result.output
+    assert "--limit" in result.output
