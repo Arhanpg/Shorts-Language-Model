@@ -210,11 +210,19 @@ def _download_instagram(
             if not post.is_video:
                 raise DownloadError("Instagram item is not a video Reel.")
             caption = str(getattr(post, "caption", None) or "")
+            accessibility_caption = str(
+                getattr(post, "accessibility_caption", None) or ""
+            )
+            title = str(getattr(post, "title", None) or "")
             owner = getattr(post, "owner_username", None)
             if caption:
                 candidate.description = caption
+            if title:
+                candidate.title = title
             if owner:
                 candidate.creator = str(owner)
+            like_count = _safe_nonnegative_int(getattr(post, "likes", None))
+            comment_count = _safe_nonnegative_int(getattr(post, "comments", None))
             view_count = _safe_nonnegative_int(
                 getattr(post, "video_view_count", None)
             )
@@ -254,6 +262,9 @@ def _download_instagram(
                     "plays_exact_as_reported": play_count,
                     "view_count_exact_as_reported": view_count,
                     "play_count_exact_as_reported": play_count,
+                    "like_count": like_count,
+                    "comment_count": comment_count,
+                    "accessibility_caption": accessibility_caption or None,
                 },
             })
             loader.download_post(post, target=candidate.source_id)
