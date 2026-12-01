@@ -1,4 +1,4 @@
-"""Frame sampling and OCR feature extraction for ShortsLM-FE v4.1.2."""
+"""Frame sampling and OCR feature extraction for ShortsLM-FE v4.1.3."""
 from __future__ import annotations
 
 import math
@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from shorts_intelligence.schemas import FrameEvidence
-from shorts_intelligence.telemetry.ocr import run_ocr
+from shorts_intelligence.telemetry.ocr import run_ocr, _normalized_box_union_area
 
 _LANGUAGE_MODELS: dict[str, tuple[str, str | None]] = {
     "en": ("en", None), "english": ("en", None),
