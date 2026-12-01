@@ -119,6 +119,10 @@ def test_instaloader_preserves_native_caption_metric_and_extractor_metadata(
         owner_username="ExampleCreator",
         video_view_count=98765,
         video_play_count=87654,
+        likes=4321,
+        comments=123,
+        accessibility_caption="A person demonstrates a product",
+        title="A short example",
         video_duration=18.2,
         date_utc=datetime(2026, 11, 30, tzinfo=UTC),
     )
@@ -142,8 +146,14 @@ def test_instaloader_preserves_native_caption_metric_and_extractor_metadata(
     assert candidate.view_count == 98765
     assert candidate.play_count == 87654
     assert candidate.metric_source == "instaloader:video_view_count+video_play_count"
+    assert candidate.title == "A short example"
     assert candidate.hashtags == ["comedy", "reels"]
     assert candidate.metadata["acquisition"]["extractor"] == "instaloader"
     assert candidate.metadata["platform_metadata"]["metric_kind"] == "views_and_plays"
     assert candidate.metadata["platform_metadata"]["views_exact_as_reported"] == 98765
     assert candidate.metadata["platform_metadata"]["plays_exact_as_reported"] == 87654
+    assert candidate.metadata["platform_metadata"]["like_count"] == 4321
+    assert candidate.metadata["platform_metadata"]["comment_count"] == 123
+    assert candidate.metadata["platform_metadata"]["accessibility_caption"] == (
+        "A person demonstrates a product"
+    )
