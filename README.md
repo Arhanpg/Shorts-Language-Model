@@ -297,22 +297,32 @@ Instagram sign-in is performed in the user's installed Google Chrome outside Pla
 
 See [ADR-003](docs/ADR-003-CREATOR-GRAPH-DISCOVERY.md) and the [Creator-Graph Discovery Plan](docs/CREATOR_GRAPH_DISCOVERY_PLAN.md) for architecture, schema, terminology, metrics and phase gates.
 
-## Native Windows local feature extraction (v4.1.3)
+## Native Windows local feature extraction
 
-The Colab notebook is not required for local processing. The native Windows CLI reads the two source lists from `data/discovered_urls/instagram_reels.txt` and `data/discovered_urls/youtube_shorts.txt`, processes the next unique URLs in batches, publishes each video to the private `Arhanpg/ShortsLM-Personal-Features` repository, and removes local media/features after successful publication.
+The local Windows CLI processes the discovered YouTube Shorts and Instagram Reels URLs without Colab. It publishes per-video features and an **unlabeled** VLM annotation template to the private `Arhanpg/ShortsLM-Personal-Features` repository. Input lists live in `data/discovered_urls/instagram_reels.txt` and `data/discovered_urls/youtube_shorts.txt`.
 
-Install the local runner dependencies in the existing Windows Python 3.11 virtual environment:
+Install the local dependencies in a Python 3.11 virtual environment:
 
 ```powershell
 pip install -e ".[discovery,legacy-discovery,instagram-fallback,audio,ocr,fe-v4,dev]"
 ```
 
-Set a fine-grained GitHub token with Contents read/write permission on the private feature repository in the `GH_TOKEN` environment variable, then run:
+Verify the private repository token before acquiring any media:
 
 ```powershell
-shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 5 --platform all --download-workers 4 --feature-workers 2 --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_3" --asr-model large-v3-turbo --device auto --ocr-device auto
+shorts-lm features check-destination --github-token-prompt --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main
 ```
 
-Review the smoke-test runtime/device diagnostics and the private feature outputs before using `--limit 1000`. Repeat the same 1,000-URL command to advance to the next unique, uncompleted videos. The local SQLite state is stored under `.shortslm/local_features_v4_1_3.sqlite3`. Remote feature records from earlier v4 output prefixes are used to seed deduplication on a newly configured laptop. Failed URLs are skipped by default; add `--retry-failed` to retry them. Pending uploads are retried automatically.
+Run a five-video smoke test:
 
-For the complete Windows setup, token handling, storage-cleanup guarantees, GPU memory policy and status command, see [Local Windows Feature Runner](docs/LOCAL_WINDOWS_FEATURE_RUNNER.md).
+```powershell
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 5 --platform all --download-workers 4 --feature-workers 2 --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_4" --asr-model large-v3-turbo --device auto --ocr-device auto --github-token-prompt
+```
+
+To paste the token directly into the command, replace `YOUR_TOKEN` below. **This can store the token in PowerShell history and process arguments.** The safer `--github-token-prompt` option avoids that.
+
+```powershell
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 1000 --platform all --download-workers 4 --feature-workers 2 --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_4" --asr-model large-v3-turbo --device auto --ocr-device auto --github-token 'YOUR_TOKEN'
+```
+
+See [Local Windows Feature Runner](docs/LOCAL_WINDOWS_FEATURE_RUNNER.md) for the complete installation, authentication, resume, cleanup and VLM-annotation details. See [VLM Training Readiness](docs/VLM_TRAINING_READINESS.md) for the frame-asset, human-annotation, permissions, split, evaluation and fine-tuning gates. The VLM annotation JSON is not itself a training label; frame images and human-reviewed labels are still required before visual fine-tuning.
