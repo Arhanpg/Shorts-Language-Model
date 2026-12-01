@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
+from threading import Semaphore
 from types import ModuleType, SimpleNamespace
 
 from typer.main import get_command
@@ -455,7 +457,7 @@ def test_extract_one_preserves_download_metadata_and_writes_annotation_template(
     runner.asr_timeout_seconds = 300
     runner.cpu_threads = 2
     runner.ocr_max_frames = 12
-    runner.gpu_semaphore = __import__("threading").Semaphore(1)
+    runner.gpu_semaphore = Semaphore(1)
 
     def fake_extract(*_args, **_kwargs):
         output_dir = runner.work_dir / "features" / item.platform / item.media_id
