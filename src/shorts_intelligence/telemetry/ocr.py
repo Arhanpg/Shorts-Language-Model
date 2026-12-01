@@ -30,8 +30,11 @@ def _cached_paddle_engine(
     factory: Any,
     options: dict[str, Any],
 ) -> tuple[Any, str, bool]:
-    cache: OrderedDict[tuple[Any, ...], tuple[Any, str]] = getattr(
-        _ENGINE_LOCAL, "engines", OrderedDict()
+    cache_value = getattr(_ENGINE_LOCAL, "engines", None)
+    cache: OrderedDict[tuple[Any, ...], tuple[Any, str]] = (
+        cache_value
+        if isinstance(cache_value, OrderedDict)
+        else OrderedDict(cache_value or {})
     )
     _ENGINE_LOCAL.engines = cache
     key = tuple(sorted(options.items()))
