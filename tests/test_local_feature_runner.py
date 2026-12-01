@@ -4,7 +4,7 @@ import json
 import sys
 from types import ModuleType, SimpleNamespace
 
-from typer.testing import CliRunner
+from typer.main import get_command
 
 from shorts_intelligence.cli import app
 from shorts_intelligence.fe_v4.local_runner import (
@@ -247,8 +247,16 @@ def test_gpu_device_roles_can_be_explicitly_swapped(monkeypatch):
 
 
 def test_local_cli_feature_commands_are_registered():
-    result = CliRunner().invoke(app, ["features", "run", "--help"])
-    assert result.exit_code == 0
-    assert "--destination-repo" in result.output
-    assert "--input-dir" in result.output
-    assert "--limit" in result.output
+    root_command = get_command(app)
+    features_command = root_command.commands["features"]
+    assert set(features_command.commands) >= {"run", "status"}
+
+    run_command = features_command.commands["run"]
+    option_names = {
+        option
+        for parameter in run_command.params
+        for option in getattr(parameter, "opts", [])
+    }
+    assert "--destination-repo" in option_names
+    assert "--input-dir" in option_names
+    assert "--limit" in option_names
