@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import sys
+from types import ModuleType
 
 import pytest
-from types import ModuleType
 
 from shorts_intelligence.discovery.downloader import _download_with_ytdlp
 from shorts_intelligence.discovery.models import DiscoveredCandidate
@@ -70,7 +70,6 @@ def test_instagram_access_and_transport_failures_are_classified_for_fast_stop():
     # project's yt-dlp and gallery-dl fallback attempts.
     assert not _is_access_or_transport_failure(RuntimeError("Login required"))
     assert not _is_access_or_transport_failure(RuntimeError("unsupported media format"))
-
 
 
 def test_rate_limit_classifier_and_error_type_are_specific():
