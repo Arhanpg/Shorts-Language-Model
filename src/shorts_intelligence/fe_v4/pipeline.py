@@ -86,6 +86,7 @@ def _extract_asr(
     compute_type: str,
     timeout_seconds: float,
     audio_wav_path: Path | None = None,
+    cpu_threads: int | None = None,
 ) -> dict[str, Any]:
     if not audio_present:
         return {
@@ -103,6 +104,7 @@ def _extract_asr(
             device=device,
             compute_type=compute_type,
             timeout_seconds=timeout_seconds,
+            cpu_threads=cpu_threads,
         )
     else:
         with tempfile.TemporaryDirectory(prefix="shortslm-fe-v4-asr-") as temp_dir:
@@ -122,6 +124,7 @@ def _extract_asr(
                 device=device,
                 compute_type=compute_type,
                 timeout_seconds=timeout_seconds,
+                cpu_threads=cpu_threads,
             )
 
     dumped_segments = [segment.model_dump(mode="json") for segment in segments]
@@ -223,6 +226,7 @@ def extract_v4(
     asr_device: str = "auto",
     asr_compute_type: str = "int8_float16",
     asr_timeout_seconds: float = 300.0,
+    asr_cpu_threads: int | None = 2,
     enable_asr: bool = True,
     enable_audio_analysis: bool = True,
     enable_ocr: bool = True,
@@ -321,6 +325,7 @@ def extract_v4(
         "device": asr_device,
         "compute_type": asr_compute_type,
         "timeout_seconds": asr_timeout_seconds,
+        "cpu_threads": asr_cpu_threads,
         "audio_decode": "shared-16k-mono-wav",
     }
 
@@ -380,6 +385,7 @@ def extract_v4(
                         asr_compute_type,
                         asr_timeout_seconds,
                         get_shared_audio_path(),
+                        asr_cpu_threads,
                     )
                     if enable_asr
                     else {
