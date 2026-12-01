@@ -205,26 +205,75 @@ def extract_ocr_features(
     )
     dumped = [span.model_dump(mode="json") for span in spans]
     accepted = [span for span in dumped if span.get("accepted_candidate")]
-    tracks = {span.get("track_id") for span in dumped if span.get("track_id")}
-    frame_areas = {evidence.frame_index: 0.0 for evidence, _ in frames}
-    for span in dumped:
+    review_count = len(dumped) - len(accepted)
+    duplicate_count = sum(
+        "overlapping_same_frame_duplicate" in (span.get("quality_flags") or [])
+        for span in dumped
+    )
+    tracks = {
+        span.get("track_id")
+        for span in dumped
+        if span.get("track_id")
+    }
+    accepted_tracks = {
+        span.get("track_id")
+        for span in accepted
+        if span.get("track_id")
+    }
+
+    sampled_frame_ids = {evidence.frame_index for evidence, _ in frames}
+    frame_boxes: dict[int, list[list[float]]] = {
+        frame_id: [] for frame_id in sampled_frame_ids
+    }
+    for span in accepted:
         box = span.get("bbox_normalized_xyxy")
-        if not box or len(box) < 4:
-            continue
-        x1, y1, x2, y2 = (float(v) for v in box[:4])
-        area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
-        idx = int(span["frame_index"])
-        frame_areas[idx] = min(1.0, frame_areas.get(idx, 0.0) + area)
-    area_ratio = round(sum(frame_areas.values()) / len(frame_areas), 6) if frame_areas else None
+        if box and len(box) >= 4:
+            frame_boxes.setdefault(int(span["frame_index"]), []).append(
+                [float(value) for value in box[:4]]
+            )
+    frame_areas = {
+        frame_id: _normalized_box_union_area(boxes)
+        for frame_id, boxes in frame_boxes.items()
+    }
+    area_ratio = (
+        round(sum(frame_areas.values()) / len(frame_areas), 6)
+        if frame_areas else None
+    )
+    frames_with_text = sum(bool(boxes) for boxes in frame_boxes.values())
+    frame_text_coverage = (
+        round(frames_with_text / len(sampled_frame_ids), 6)
+        if sampled_frame_ids else None
+    )
+    confidence_values = [
+        float(span["confidence"])
+        for span in accepted
+        if span.get("confidence") is not None
+    ]
+    mean_confidence = (
+        round(sum(confidence_values) / len(confidence_values), 6)
+        if confidence_values else None
+    )
+    unique_texts = {
+        str(span.get("text_normalized") or span.get("text") or "").casefold()
+        for span in accepted
+        if str(span.get("text_normalized") or span.get("text") or "").strip()
+    }
 
     notes = list(sample_warnings)
     if language_note:
         notes.append(language_note)
-    if dumped and not accepted:
-        notes.append("OCR ran, but no detections passed the provisional confidence/ambiguity filter.")
-    elif not dumped:
+    if dumped and review_count:
+        notes.append(
+            f"{review_count} raw OCR spans were retained for review; "
+            f"{duplicate_count} were overlapping same-frame duplicates."
+        )
+    if not dumped:
         notes.append("OCR inference completed; no text candidates were detected in sampled frames.")
-    status = "partial" if sample_warnings or language_note or (dumped and not accepted) else "complete"
+    status = (
+        "partial"
+        if sample_warnings or language_note or review_count
+        else "complete"
+    )
     return {
         "status": status,
         "engine": engine_name,
@@ -235,8 +284,15 @@ def extract_ocr_features(
         "ocr_version": ocr_version,
         "bbox_area_ratio": area_ratio,
         "accepted_count": len(accepted),
+        "review_count": review_count,
+        "duplicate_count": duplicate_count,
+        "accepted_ratio": round(len(accepted) / len(dumped), 6) if dumped else 0.0,
         "track_count": len(tracks),
-        "text_char_count": sum(len(str(s.get("text_normalized") or s.get("text") or "")) for s in dumped),
+        "accepted_track_count": len(accepted_tracks),
+        "unique_accepted_text_count": len(unique_texts),
+        "mean_accepted_confidence": mean_confidence,
+        "frame_text_coverage": frame_text_coverage,
+        "text_char_count": sum(len(str(item.get("text_normalized") or item.get("text") or "")) for item in accepted),
         "note": " ".join(notes) if notes else (
             f"OCR inference completed on {len(frames)} sampled frames; {len(dumped)} raw text spans."
         ),
