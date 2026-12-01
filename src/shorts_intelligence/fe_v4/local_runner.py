@@ -278,9 +278,24 @@ class LocalFeatureStore:
         with self._lock, self._db:
             self._db.execute(
                 """UPDATE feature_jobs SET status='completed',commit_sha=?,
-                    files_json=NULL,local_output_dir=NULL,last_error=NULL,
+                    files_json=NULL,last_error=NULL,
                     updated_at=?,completed_at=? WHERE platform=? AND media_id=?""",
                 (commit_sha, now, now, item.platform, item.media_id),
+            )
+
+    def completed_outputs(self) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._db.execute(
+                """SELECT platform,media_id,local_output_dir FROM feature_jobs
+                WHERE status='completed' AND local_output_dir IS NOT NULL"""
+            ).fetchall()
+
+    def clear_completed_output(self, item: URLItem) -> None:
+        with self._lock, self._db:
+            self._db.execute(
+                """UPDATE feature_jobs SET local_output_dir=NULL
+                WHERE platform=? AND media_id=? AND status='completed'""",
+                (item.platform, item.media_id),
             )
 
     def counts(self) -> dict[str, int]:
@@ -677,6 +692,22 @@ class LocalFeatureRunner:
     def close(self) -> None:
         self.store.close()
 
+    def _cleanup_completed_outputs(self) -> int:
+        """Finish local cleanup interrupted after a remote upload was confirmed."""
+        cleaned = 0
+        for row in self.store.completed_outputs():
+            item = URLItem(row["platform"], row["media_id"], "")
+            local_dir = Path(row["local_output_dir"])
+            shutil.rmtree(local_dir, ignore_errors=True)
+            if not local_dir.exists():
+                self.store.clear_completed_output(item)
+                cleaned += 1
+            else:
+                console.print(
+                    f"[yellow]Could not clean completed feature directory yet:[/yellow] {local_dir}"
+                )
+        return cleaned
+
     def _update_remote_head(self, commit_sha: str | None) -> None:
         """Best-effort acceleration hint; publication success is tracked separately."""
         if self.publisher is None:
@@ -732,6 +763,8 @@ class LocalFeatureRunner:
                 self.store.mark_completed(item, commit_sha)
                 self._update_remote_head(commit_sha)
                 shutil.rmtree(local_dir, ignore_errors=True)
+                if not local_dir.exists():
+                    self.store.clear_completed_output(item)
                 successes += 1
                 console.print(f"[green]Recovered pending upload[/green] {item.platform}:{item.media_id}")
             except Exception as exc:
@@ -799,6 +832,11 @@ class LocalFeatureRunner:
         return record, output_dir
 
     def run(self) -> dict[str, Any]:
+        cleaned_after_prior_run = self._cleanup_completed_outputs()
+        if cleaned_after_prior_run:
+            console.print(
+                f"[dim]Removed {cleaned_after_prior_run:,} completed feature directories left by an interrupted cleanup.[/dim]"
+            )
         inventory, input_stats = load_url_inventory(self.input_dir, self.platform)
         if not inventory:
             raise RuntimeError("No valid YouTube Shorts or Instagram Reels URLs were found.")
@@ -944,6 +982,8 @@ class LocalFeatureRunner:
                     self._update_remote_head(commit_sha)
                     uploaded_bytes += sum(Path(path).stat().st_size for path in files.values())
                     shutil.rmtree(output_dir, ignore_errors=True)
+                    if not output_dir.exists():
+                        self.store.clear_completed_output(item)
                     console.print(
                         f"[green]PUBLISHED + CLEANED[/green] {item.platform}:{item.media_id} "
                         f"| ASR={record['modalities'].get('asr', {}).get('engine')} "
