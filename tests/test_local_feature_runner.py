@@ -16,10 +16,12 @@ from shorts_intelligence.fe_v4.local_runner import (
     URLItem,
     build_upload_files,
     canonicalize_url,
+    _resolve_github_token,
+    build_upload_files,
+    build_vlm_annotation_template,
+    canonicalize_url,
     detect_local_devices,
     load_url_inventory,
-    _resolve_github_token,
-    build_vlm_annotation_template,
 )
 
 
