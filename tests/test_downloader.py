@@ -38,6 +38,16 @@ def test_downloader_prefers_node_runtime_when_node_is_available(monkeypatch, tmp
             media_path.write_bytes(b"fake-mp4")
             return {
                 "id": candidate.source_id,
+                "title": "A surprising short",
+                "description": "Watch until the end #Shorts #Comedy",
+                "uploader": "ExampleCreator",
+                "view_count": 123456,
+                "like_count": 4321,
+                "comment_count": 123,
+                "duration": 27.5,
+                "upload_date": "20261130",
+                "tags": ["comedy", "shorts"],
+                "extractor_key": "Youtube",
                 "requested_downloads": [{"filepath": str(media_path)}],
             }
 
@@ -54,6 +64,13 @@ def test_downloader_prefers_node_runtime_when_node_is_available(monkeypatch, tmp
     assert captured["options"]["js_runtimes"] == {
         "node": {"path": node_path}
     }
+    assert candidate.title == "A surprising short"
+    assert candidate.creator == "ExampleCreator"
+    assert candidate.view_count == 123456
+    assert candidate.duration_seconds == 27.5
+    assert "shorts" in candidate.hashtags
+    assert candidate.metadata["platform_metadata"]["like_count"] == 4321
+    assert candidate.metadata["acquisition"]["extractor"] == "yt-dlp"
 
 
 def test_instagram_access_and_transport_failures_are_classified_for_fast_stop():
