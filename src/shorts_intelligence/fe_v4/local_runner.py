@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import os
 import re
@@ -504,8 +503,21 @@ class GitHubFeaturePublisher:
         return existing, bool(payload.get("truncated")), head
 
     def has_feature(self, platform: str, media_id: str) -> bool:
-        path = f"{self.prefix}/{platform}/{media_id}{_FEATURE_SUFFIX}"
-        return self._get_content_sha(path) is not None
+        # The remote inventory may be truncated on repositories with a very
+        # large tree. Fall back to per-ID reads across every known v4 prefix.
+        prefixes = [
+            "personal_pilot/features_v4",
+            "personal_pilot/features_v4_1",
+            "personal_pilot/features_v4_1_1",
+            "personal_pilot/features_v4_1_2",
+            "personal_pilot/features_v4_1_3",
+            self.prefix,
+        ]
+        for prefix in dict.fromkeys(prefixes):
+            path = f"{prefix}/{platform}/{media_id}{_FEATURE_SUFFIX}"
+            if self._get_content_sha(path) is not None:
+                return True
+        return False
 
 
 def build_upload_files(
@@ -856,6 +868,7 @@ class LocalFeatureRunner:
                 "inventory": len(inventory), "skipped_completed": skipped_completed,
                 "selected": 0, "completed_this_run": recovered,
                 "pending_publish_failures": pending_failures,
+                "failed_or_pending_this_run": pending_failures,
             }
 
         for item in selected:
