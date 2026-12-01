@@ -120,7 +120,7 @@ The runner refuses to publish if the destination repository is not private or th
 
 ## Commands
 
-Check the next 1,000 unique URLs without downloading:
+Check the next 1,000 unique URLs without downloading. When GH_TOKEN is set, this also seeds completion from the private feature repository; without GH_TOKEN it can only use the local SQLite ledger, so the displayed preview may include videos already present remotely:
 
 ~~~~powershell
 shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 1000 --platform all --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_3" --dry-run
