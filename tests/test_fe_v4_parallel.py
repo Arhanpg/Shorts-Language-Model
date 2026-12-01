@@ -48,3 +48,29 @@ def test_parallel_results_reports_item_errors_and_continues():
     assert by_item[2][0] is None
     for item in (0, 1, 3, 4, 5):
         assert by_item[item] == (item + 1, None)
+
+
+def test_parallel_results_stops_scheduling_but_drains_assigned_work():
+    stop_checks = 0
+    calls: list[int] = []
+
+    def stop_submitting() -> bool:
+        nonlocal stop_checks
+        stop_checks += 1
+        return stop_checks > 3
+
+    def work(item: int) -> int:
+        calls.append(item)
+        time.sleep(0.01)
+        return item
+
+    results = list(iter_parallel_results(
+        range(20),
+        work,
+        max_workers=4,
+        stop_submitting=stop_submitting,
+    ))
+
+    assert sorted(calls) == [0, 1, 2]
+    assert sorted(item for item, _value, _error in results) == [0, 1, 2]
+    assert all(error is None for _item, _value, error in results)
