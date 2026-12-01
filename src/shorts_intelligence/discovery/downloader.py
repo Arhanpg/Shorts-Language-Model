@@ -261,7 +261,7 @@ def _download_instagram(
         target = output_dir / f"instagram_{candidate.source_id}.mp4"
         shutil.copy2(source, target)
         candidate.metadata.setdefault("acquisition", {}).update({
-            "extractor": "gallery-dl",
+            "extractor": "instaloader",
             "observed_at": datetime.now(UTC).isoformat(),
         })
         return target
@@ -289,6 +289,10 @@ def _download_gallery_dl(candidate: DiscoveredCandidate, output_dir: Path) -> Pa
         source = max(videos, key=lambda p: p.stat().st_size)
         target = output_dir / f"instagram_{candidate.source_id}.mp4"
         shutil.copy2(source, target)
+        candidate.metadata.setdefault("acquisition", {}).update({
+            "extractor": "gallery-dl",
+            "observed_at": datetime.now(UTC).isoformat(),
+        })
         return target
 
 
