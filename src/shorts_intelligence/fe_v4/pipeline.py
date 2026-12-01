@@ -9,6 +9,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from shorts_intelligence.media.extract import extract_audio_wav
@@ -38,13 +39,27 @@ def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
     temp.replace(path)
 
 
-def _extract_audio_features(path: Path, audio_present: bool) -> dict[str, Any]:
+def _extract_audio_features(
+    path: Path,
+    audio_present: bool,
+    audio_wav_path: Path | None = None,
+) -> dict[str, Any]:
     if not audio_present:
         return {
             "status": "skipped",
             "features": {},
             "note": "No audio stream was present.",
         }
+
+    if audio_wav_path is not None:
+        features = analyze_audio(audio_wav_path).model_dump(mode="json")
+        status = "complete" if features.get("analyzed") else "partial"
+        return {
+            "status": status,
+            "features": features,
+            "note": features.get("warning"),
+        }
+
     with tempfile.TemporaryDirectory(prefix="shortslm-fe-v4-audio-") as temp_dir:
         wav_path = Path(temp_dir) / "audio_16k_mono.wav"
         extracted = extract_audio_wav(path, wav_path)
@@ -55,13 +70,13 @@ def _extract_audio_features(path: Path, audio_present: bool) -> dict[str, Any]:
                 "note": "No usable audio stream was extracted.",
             }
         features = analyze_audio(extracted).model_dump(mode="json")
+
     status = "complete" if features.get("analyzed") else "partial"
     return {
         "status": status,
         "features": features,
         "note": features.get("warning"),
     }
-
 
 def _extract_asr(
     path: Path,
@@ -70,6 +85,8 @@ def _extract_asr(
     device: str,
     compute_type: str,
     timeout_seconds: float,
+    audio_wav_path: Path | None = None,
+    cpu_threads: int | None = None,
 ) -> dict[str, Any]:
     if not audio_present:
         return {
@@ -79,24 +96,37 @@ def _extract_asr(
             "detected_language": None,
             "note": "No audio stream was present.",
         }
-    with tempfile.TemporaryDirectory(prefix="shortslm-fe-v4-asr-") as temp_dir:
-        wav_path = Path(temp_dir) / "audio_16k_mono.wav"
-        extracted = extract_audio_wav(path, wav_path)
-        if extracted is None:
-            return {
-                "status": "skipped",
-                "segments": [],
-                "engine": None,
-                "detected_language": None,
-                "note": "No usable audio stream was extracted.",
-            }
+
+    if audio_wav_path is not None:
         segments, engine_name, language = transcribe_audio(
-            extracted,
+            audio_wav_path,
             model_name=model_name,
             device=device,
             compute_type=compute_type,
             timeout_seconds=timeout_seconds,
+            cpu_threads=cpu_threads,
         )
+    else:
+        with tempfile.TemporaryDirectory(prefix="shortslm-fe-v4-asr-") as temp_dir:
+            wav_path = Path(temp_dir) / "audio_16k_mono.wav"
+            extracted = extract_audio_wav(path, wav_path)
+            if extracted is None:
+                return {
+                    "status": "skipped",
+                    "segments": [],
+                    "engine": None,
+                    "detected_language": None,
+                    "note": "No usable audio stream was extracted.",
+                }
+            segments, engine_name, language = transcribe_audio(
+                extracted,
+                model_name=model_name,
+                device=device,
+                compute_type=compute_type,
+                timeout_seconds=timeout_seconds,
+                cpu_threads=cpu_threads,
+            )
+
     dumped_segments = [segment.model_dump(mode="json") for segment in segments]
     flagged = sum(bool(segment.get("quality_flags")) for segment in dumped_segments)
     used_vad_retry = any(segment.get("vad_retry_used") for segment in dumped_segments)
@@ -113,7 +143,6 @@ def _extract_asr(
             else "ASR returned zero segments; absence of speech is not established."
         ),
     }
-
 
 def _segment_coverage_ratio(
     segments: list[dict[str, Any]],
@@ -197,6 +226,7 @@ def extract_v4(
     asr_device: str = "auto",
     asr_compute_type: str = "int8_float16",
     asr_timeout_seconds: float = 300.0,
+    asr_cpu_threads: int | None = 2,
     enable_asr: bool = True,
     enable_audio_analysis: bool = True,
     enable_ocr: bool = True,
@@ -232,6 +262,8 @@ def extract_v4(
         config: dict,
         function: Callable[[], dict[str, Any]],
     ) -> dict[str, Any]:
+        key, _ = ledger.key(digest, name, "4.1.3", config)
+        cached = ledger.reusable(digest, name, "4.1.3", config)
         key, _ = ledger.key(digest, name, "4.1.2", config)
         cached = ledger.reusable(digest, name, "4.1.2", config)
         if cached:
@@ -247,6 +279,7 @@ def extract_v4(
             )
             return value
 
+        key = ledger.start(digest, name, "4.1.3", config)
         key = ledger.start(digest, name, "4.1.2", config)
         stage_keys[name] = key
         stage_start = time.perf_counter()
@@ -286,6 +319,8 @@ def extract_v4(
     visual_config = {"sample_fps": 1.0, "max_frames": 48}
     audio_config = {
         "audio_analysis": enable_audio_analysis,
+        "extractor": "shared-ffmpeg-16k-plus-librosa",
+        "revision": "4.1.3",
         "extractor": "ffmpeg-16k-plus-librosa",
         "revision": "4.1.2",
     }
@@ -295,6 +330,8 @@ def extract_v4(
         "device": asr_device,
         "compute_type": asr_compute_type,
         "timeout_seconds": asr_timeout_seconds,
+        "cpu_threads": asr_cpu_threads,
+        "audio_decode": "shared-16k-mono-wav",
     }
 
     # These three stages consume the same local MP4 independently. Run them in
@@ -547,7 +584,35 @@ def extract_v4(
         ),
         "ocr_bbox_area_ratio": FeatureValue(
             ocr.get("bbox_area_ratio"), None, "ratio",
-            note="Mean per-sampled-frame normalized OCR box area, not semantic text density.",
+            note="Mean per-frame union area of accepted OCR boxes; not semantic text density.",
+        ),
+        "ocr_review_count": FeatureValue(
+            int(ocr.get("review_count", 0)), None, "spans",
+            note="Raw OCR spans retained but not promoted to accepted candidates.",
+        ),
+        "ocr_duplicate_count": FeatureValue(
+            int(ocr.get("duplicate_count", 0)), None, "spans",
+            note="Overlapping same-frame OCR duplicates retained with a QA flag.",
+        ),
+        "ocr_accepted_ratio": FeatureValue(
+            ocr.get("accepted_ratio"), None, "ratio",
+            note="Accepted OCR candidate count divided by raw OCR span count.",
+        ),
+        "ocr_unique_text_count": FeatureValue(
+            int(ocr.get("unique_accepted_text_count", 0)), None, "strings",
+            note="Distinct normalized accepted strings across sampled frames.",
+        ),
+        "ocr_accepted_track_count": FeatureValue(
+            int(ocr.get("accepted_track_count", 0)), None, "tracks",
+            note="Distinct temporal tracks containing at least one accepted OCR span.",
+        ),
+        "ocr_mean_accepted_confidence": FeatureValue(
+            ocr.get("mean_accepted_confidence"), None, "probability",
+            note="Mean recognizer confidence for accepted OCR candidates; not calibrated accuracy.",
+        ),
+        "ocr_frame_text_coverage": FeatureValue(
+            ocr.get("frame_text_coverage"), None, "ratio",
+            note="Fraction of sampled frames with at least one accepted OCR box.",
         ),
         "speech_segment_count": FeatureValue(
             len(transcript_segments),

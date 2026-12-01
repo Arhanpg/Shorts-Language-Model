@@ -119,6 +119,7 @@ def _transcribe_audio_inline(
     language: str | None = None,
     device: str = "cpu",
     compute_type: str = "int8",
+    cpu_threads: int | None = None,
 ) -> tuple[list[TranscriptSegment], str, str | None]:
     """Use VidTrace if it yields segments; otherwise use direct faster-whisper."""
     try:
@@ -154,15 +155,23 @@ def _transcribe_audio_inline(
 
     actual_device = "cuda" if device in {"cuda", "auto"} else "cpu"
     actual_compute = compute_type if actual_device == "cuda" else "int8"
+    model_options: dict[str, Any] = {"device": actual_device, "compute_type": actual_compute}
+    if cpu_threads is not None and actual_device != "cuda":
+        model_options["cpu_threads"] = max(1, int(cpu_threads))
+        model_options["num_workers"] = 1
     try:
-        engine = WhisperModel(model_name, device=actual_device, compute_type=actual_compute)
+        engine = WhisperModel(model_name, **model_options)
     except Exception as exc:
         if actual_device != "cuda":
             raise ASRError(f"ASR initialization failed: {type(exc).__name__}: {exc}") from exc
         logger.warning("CUDA model initialization failed; falling back to CPU: %s", exc)
         actual_device, actual_compute = "cpu-fallback", "int8"
         try:
-            engine = WhisperModel(model_name, device="cpu", compute_type="int8")
+            fallback_options: dict[str, Any] = {"device": "cpu", "compute_type": "int8"}
+            if cpu_threads is not None:
+                fallback_options["cpu_threads"] = max(1, int(cpu_threads))
+                fallback_options["num_workers"] = 1
+            engine = WhisperModel(model_name, **fallback_options)
         except Exception as fallback_exc:
             raise ASRError(f"ASR initialization failed on CUDA and CPU: {fallback_exc}") from fallback_exc
 
@@ -181,7 +190,13 @@ def _transcribe_audio_inline(
             raise ASRError(f"ASR failed: {type(exc).__name__}: {exc}") from exc
         logger.warning("CUDA inference failed; retrying with CPU: %s", exc)
         try:
-            engine = WhisperModel(model_name, device="cpu", compute_type="int8")
+            fallback_options = {"device": "cpu", "compute_type": "int8"}
+            if cpu_threads is not None:
+                fallback_options.update({
+                    "cpu_threads": max(1, int(cpu_threads)),
+                    "num_workers": 1,
+                })
+            engine = WhisperModel(model_name, **fallback_options)
             actual_device, actual_compute = "cpu-fallback", "int8"
             raw, info = run_pass(True)
         except Exception as fallback_exc:
@@ -205,13 +220,20 @@ def _transcribe_audio_inline(
     return converted, f"faster-whisper-{actual_device}{suffix}", detected
 
 
-def _transcription_worker(connection: Any, audio_path: str, model_name: str,
-                          language: str | None, device: str, compute_type: str) -> None:
+def _transcription_worker(
+    connection: Any,
+    audio_path: str,
+    model_name: str,
+    language: str | None,
+    device: str,
+    compute_type: str,
+    cpu_threads: int | None,
+) -> None:
     """Run ASR outside the parent process so a stuck native call can be stopped."""
     try:
         segments, engine_name, detected_language = _transcribe_audio_inline(
             Path(audio_path), model_name=model_name, language=language,
-            device=device, compute_type=compute_type,
+            device=device, compute_type=compute_type, cpu_threads=cpu_threads,
         )
         connection.send({
             "ok": True, "segments": [segment.model_dump(mode="json") for segment in segments],
@@ -240,19 +262,23 @@ def transcribe_audio(
     audio_path: Path, model_name: str = "small", language: str | None = None,
     device: str = "cpu", compute_type: str = "int8",
     timeout_seconds: float = 300.0, heartbeat_seconds: float = 15.0,
+    cpu_threads: int | None = None,
 ) -> tuple[list[TranscriptSegment], str, str | None]:
     """Run bounded ASR; timeout=0 keeps an in-process path for tests/embedded callers."""
     if timeout_seconds <= 0:
         return _transcribe_audio_inline(
             audio_path, model_name=model_name, language=language,
-            device=device, compute_type=compute_type,
+            device=device, compute_type=compute_type, cpu_threads=cpu_threads,
         )
     audio_path = Path(audio_path).expanduser().resolve(strict=True)
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
     process = context.Process(
         target=_transcription_worker,
-        args=(sender, str(audio_path), model_name, language, device, compute_type),
+        args=(
+            sender, str(audio_path), model_name, language,
+            device, compute_type, cpu_threads,
+        ),
         name=f"shortslm-asr-{audio_path.stem[:32]}",
     )
     started = time.monotonic()
