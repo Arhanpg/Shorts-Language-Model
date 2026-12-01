@@ -1035,17 +1035,17 @@ class LocalFeatureRunner:
         )
         metric_kind = platform_metadata.get(
             "metric_kind",
-            "plays" if item.platform == "instagram" else "views",
+            "views_and_plays" if item.platform == "instagram" else "views",
         )
         metric_name = platform_metadata.get(
             "metric_name",
-            "play_count" if item.platform == "instagram" else "view_count",
+            "view_count" if item.platform == "youtube" else "video_view_count+video_play_count",
         )
         metric_value = platform_metadata.get(
             "metric_value_exact_as_reported",
-            candidate_data.get("play_count")
-            if item.platform == "instagram"
-            else candidate_data.get("view_count"),
+            candidate_data.get("view_count")
+            if item.platform == "youtube"
+            else None,
         )
         source_metadata = {
             "status": "PRESENT" if candidate_data else "UNAVAILABLE",
@@ -1065,8 +1065,14 @@ class LocalFeatureRunner:
                 "metric_name": metric_name,
                 "metric_kind": metric_kind,
                 "metric_value": metric_value,
-                "views": platform_metadata.get("view_count_exact_as_reported"),
-                "plays": platform_metadata.get("play_count_exact_as_reported"),
+                "views": platform_metadata.get(
+                    "views_exact_as_reported",
+                    platform_metadata.get("view_count_exact_as_reported"),
+                ),
+                "plays": platform_metadata.get(
+                    "plays_exact_as_reported",
+                    platform_metadata.get("play_count_exact_as_reported"),
+                ),
                 "likes": platform_metadata.get("like_count"),
                 "comments": platform_metadata.get("comment_count"),
                 "source": candidate_data.get("metric_source"),
