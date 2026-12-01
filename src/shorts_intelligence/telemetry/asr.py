@@ -190,7 +190,13 @@ def _transcribe_audio_inline(
             raise ASRError(f"ASR failed: {type(exc).__name__}: {exc}") from exc
         logger.warning("CUDA inference failed; retrying with CPU: %s", exc)
         try:
-            engine = WhisperModel(model_name, device="cpu", compute_type="int8")
+            fallback_options = {"device": "cpu", "compute_type": "int8"}
+            if cpu_threads is not None:
+                fallback_options.update({
+                    "cpu_threads": max(1, int(cpu_threads)),
+                    "num_workers": 1,
+                })
+            engine = WhisperModel(model_name, **fallback_options)
             actual_device, actual_compute = "cpu-fallback", "int8"
             raw, info = run_pass(True)
         except Exception as fallback_exc:
@@ -227,7 +233,7 @@ def _transcription_worker(
     try:
         segments, engine_name, detected_language = _transcribe_audio_inline(
             Path(audio_path), model_name=model_name, language=language,
-            device=device, compute_type=compute_type,
+            device=device, compute_type=compute_type, cpu_threads=cpu_threads,
         )
         connection.send({
             "ok": True, "segments": [segment.model_dump(mode="json") for segment in segments],
