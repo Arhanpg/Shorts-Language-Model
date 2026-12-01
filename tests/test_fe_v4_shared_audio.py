@@ -80,3 +80,36 @@ def test_asr_uses_shared_wav_and_passes_cpu_thread_budget(monkeypatch, tmp_path)
     assert captured["kwargs"]["model_name"] == "large-v3-turbo"
     assert result["status"] == "complete"
     assert result["segments"][0]["text"] == "hello"
+
+
+def test_shared_gpu_semaphore_serializes_inference_calls():
+    import threading
+
+    semaphore = threading.Semaphore(1)
+    first_started = threading.Event()
+    release_first = threading.Event()
+    second_started = threading.Event()
+
+    def first():
+        with semaphore:
+            first_started.set()
+            assert release_first.wait(timeout=2)
+
+    def second():
+        with semaphore:
+            second_started.set()
+
+    first_thread = threading.Thread(target=first)
+    second_thread = threading.Thread(target=second)
+    first_thread.start()
+    assert first_started.wait(timeout=1)
+    second_thread.start()
+
+    assert not second_started.wait(timeout=0.05)
+    release_first.set()
+    first_thread.join(timeout=2)
+    second_thread.join(timeout=2)
+
+    assert not first_thread.is_alive()
+    assert not second_thread.is_alive()
+    assert second_started.is_set()
