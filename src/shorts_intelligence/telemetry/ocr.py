@@ -234,10 +234,13 @@ def run_ocr(
             "use_doc_unwarping": False,
             "use_textline_orientation": False,
             "device": "gpu:0" if prefer_gpu and paddle_cuda_available else "cpu",
-            "lang": language or "en",
+            # When language is unknown, omit lang so PaddleOCR selects its
+            # default multilingual model. Never convert unknown into English.
             # Disable MKL-DNN to avoid the previously observed oneDNN/PIR CPU path.
             "enable_mkldnn": False,
         }
+        if language:
+            constructor_options["lang"] = language
         if ocr_version:
             constructor_options["ocr_version"] = ocr_version
         engine: Any = PaddleOCR(**constructor_options)

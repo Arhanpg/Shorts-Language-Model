@@ -231,8 +231,8 @@ def extract_v4(
         config: dict,
         function: Callable[[], dict[str, Any]],
     ) -> dict[str, Any]:
-        key, _ = ledger.key(digest, name, "4.1.0", config)
-        cached = ledger.reusable(digest, name, "4.1.0", config)
+        key, _ = ledger.key(digest, name, "4.1.1", config)
+        cached = ledger.reusable(digest, name, "4.1.1", config)
         if cached:
             stage_keys[name] = key
             value = json.loads(Path(cached).read_text(encoding="utf-8"))
@@ -246,7 +246,7 @@ def extract_v4(
             )
             return value
 
-        key = ledger.start(digest, name, "4.1.0", config)
+        key = ledger.start(digest, name, "4.1.1", config)
         stage_keys[name] = key
         stage_start = time.perf_counter()
         try:
@@ -290,7 +290,7 @@ def extract_v4(
     audio_config = {
         "audio_analysis": enable_audio_analysis,
         "extractor": "ffmpeg-16k-plus-librosa",
-        "revision": "4.1.0",
+        "revision": "4.1.1",
     }
     audio = run_optional_stage(
         "audio_features",
@@ -337,7 +337,7 @@ def extract_v4(
         "confidence_threshold": ocr_confidence_threshold,
         "prefer_gpu": ocr_prefer_gpu,
         "provider": "paddleocr-3",
-        "revision": "4.1.0",
+        "revision": "4.1.1",
     }
     ocr = run_optional_stage(
         "ocr",
@@ -473,7 +473,7 @@ def extract_v4(
                 "frame_index": span.get("frame_index"),
             },
             extractor="shortslm-fe-v4-paddleocr",
-            extractor_revision="4.1.0",
+            extractor_revision="4.1.1",
         )))
     for index, segment in enumerate(transcript_segments):
         start_ms = int(round(segment["start_seconds"] * 1000))
@@ -586,7 +586,7 @@ def extract_v4(
         *timestamp_warnings,
     ]
     record = ClipFeaturesV4(
-        "4.1.0",
+        "4.1.1",
         {
             **meta,
             "platform": platform,
@@ -595,7 +595,7 @@ def extract_v4(
         },
         {
             "pipeline": "ShortsLM-FE",
-            "version": "4.1.0",
+            "version": "4.1.1",
             "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
             "stage_keys": stage_keys,
         },
@@ -620,7 +620,7 @@ def extract_v4(
             "value": float(frame["edge_density_proxy"]),
             "confidence": None,
             "extractor_id": "opencv-edge-proxy",
-            "extractor_revision": "4.1.0",
+            "extractor_revision": "4.1.1",
         })
     for point in audio_features.get("rms_curve", []):
         point_time = float(point["timestamp_seconds"])
@@ -634,7 +634,7 @@ def extract_v4(
             "value": float(point["rms"]),
             "confidence": None,
             "extractor_id": "librosa-rms",
-            "extractor_revision": "4.1.0",
+            "extractor_revision": "4.1.1",
         })
     for span in ocr_spans:
         if span.get("confidence") is None:
@@ -647,7 +647,7 @@ def extract_v4(
             "value": float(span["confidence"]),
             "confidence": float(span["confidence"]),
             "extractor_id": span.get("engine") or "paddleocr",
-            "extractor_revision": "4.1.0",
+            "extractor_revision": "4.1.1",
         })
     for beat in beat_times:
         rows.append({
@@ -658,7 +658,7 @@ def extract_v4(
             "value": 1.0,
             "confidence": None,
             "extractor_id": "librosa-beat-baseline",
-            "extractor_revision": "4.1.0",
+            "extractor_revision": "4.1.1",
         })
     for event in events:
         if event["event_type"] != "cut_candidate":
@@ -671,7 +671,7 @@ def extract_v4(
             "value": 1.0,
             "confidence": event["confidence"],
             "extractor_id": "opencv-histogram",
-            "extractor_revision": "4.1.0",
+            "extractor_revision": "4.1.1",
         })
 
     tier_a_path = output / f"{digest}.tier-a.parquet"
