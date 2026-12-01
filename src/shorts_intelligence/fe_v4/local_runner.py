@@ -626,6 +626,7 @@ class LocalFeatureRunner:
         asr_model: str, device: str, asr_timeout_seconds: int,
         cpu_threads: int, max_duration_seconds: float, max_file_size_mb: int,
         ocr_max_frames: int, ocr_device: str = "auto",
+        retry_failed: bool = False,
         instagram_session_username: str | None = None,
         instagram_session_file: Path | None = None, dry_run: bool = False,
     ):
@@ -651,6 +652,7 @@ class LocalFeatureRunner:
         self.max_duration_seconds = max_duration_seconds
         self.max_file_size_mb = max_file_size_mb
         self.ocr_max_frames = ocr_max_frames
+        self.retry_failed = retry_failed
         self.instagram_session_username = instagram_session_username
         self.instagram_session_file = instagram_session_file
         self.dry_run = dry_run
@@ -815,13 +817,20 @@ class LocalFeatureRunner:
 
         current_states = self.store.states()
         skipped_completed = sum(1 for item in inventory if current_states.get(item.key) == "completed")
+        skipped_failed = sum(
+            1 for item in inventory
+            if current_states.get(item.key) == "failed" and not self.retry_failed
+        )
         pending_keys = {
             (row["platform"], row["media_id"])
             for row in self.store.pending_publications()
         }
         selected: list[URLItem] = []
         for item in inventory:
-            if current_states.get(item.key) == "completed" or item.key in pending_keys:
+            item_status = current_states.get(item.key)
+            if item_status == "completed" or item.key in pending_keys:
+                continue
+            if item_status == "failed" and not self.retry_failed:
                 continue
             if remote_tree_truncated and self.publisher is not None and len(selected) < self.limit:
                 if self.publisher.has_feature(item.platform, item.media_id):
@@ -838,6 +847,7 @@ class LocalFeatureRunner:
                 console.print(f"  {item.platform}: {item.media_id}  {item.url}")
             return {
                 "inventory": len(inventory), "skipped_completed": skipped_completed,
+                "skipped_failed": skipped_failed,
                 "selected": len(selected), "dry_run": True,
             }
         if not selected:
@@ -1029,6 +1039,7 @@ class LocalFeatureRunner:
         for label, value in [
             ("URLs in source lists", f"{len(inventory):,}"),
             ("Previously completed/skipped", f"{skipped_completed:,}"),
+            ("Previously failed/skipped", f"{skipped_failed:,}"),
             ("Selected this run", f"{len(selected):,}"),
             ("Published this run", f"{completed_this_run:,}"),
             ("Failures/pending uploads", f"{failures:,}"),
@@ -1067,6 +1078,10 @@ def run_local_features(
     ),
     instagram_session_username: str | None = typer.Option(None, "--instagram-session-username"),
     instagram_session_file: Path | None = typer.Option(None, "--instagram-session-file"),
+    retry_failed: bool = typer.Option(
+        False, "--retry-failed",
+        help="Include URLs previously marked failed in the next batch.",
+    ),
     dry_run: bool = typer.Option(False, "--dry-run"),
 ) -> None:
     """Process the next N unique URLs, publish each clip, then clean local media/features."""
@@ -1090,6 +1105,7 @@ def run_local_features(
         max_duration_seconds=max_duration_seconds, max_file_size_mb=max_file_size_mb,
         ocr_max_frames=ocr_max_frames,
         ocr_device=ocr_device,
+        retry_failed=retry_failed,
         instagram_session_username=instagram_session_username,
         instagram_session_file=instagram_session_file, dry_run=dry_run,
     )
