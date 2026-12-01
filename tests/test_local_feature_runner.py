@@ -2,16 +2,21 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
+from threading import Semaphore
 from types import ModuleType, SimpleNamespace
 
 from typer.main import get_command
 
 from shorts_intelligence.cli import app
+from shorts_intelligence.fe_v4 import local_runner
 from shorts_intelligence.fe_v4.local_runner import (
     GitHubFeaturePublisher,
     LocalFeatureStore,
     URLItem,
+    _resolve_github_token,
     build_upload_files,
+    build_vlm_annotation_template,
     canonicalize_url,
     detect_local_devices,
     load_url_inventory,
@@ -183,6 +188,19 @@ def test_publisher_creates_one_atomic_commit_for_video_artifacts(tmp_path):
     ) == 1
 
 
+def test_publisher_write_errors_explain_missing_contents_scope():
+    response = FakeResponse(
+        403,
+        {"message": "Resource not accessible by personal access token"},
+        text="Resource not accessible by personal access token",
+    )
+    error = GitHubFeaturePublisher._write_error(
+        "create the feature artifact", response
+    )
+    assert "HTTP 403" in str(error)
+    assert "Contents: Read and write" in str(error)
+
+
 def test_publisher_refuses_public_destination():
     class PublicSession(FakeGitHubSession):
         def request(self, method, url, **kwargs):
@@ -249,7 +267,7 @@ def test_gpu_device_roles_can_be_explicitly_swapped(monkeypatch):
 def test_local_cli_feature_commands_are_registered():
     root_command = get_command(app)
     features_command = root_command.commands["features"]
-    assert set(features_command.commands) >= {"run", "status"}
+    assert set(features_command.commands) >= {"run", "status", "check-destination"}
 
     run_command = features_command.commands["run"]
     option_names = {
@@ -260,3 +278,253 @@ def test_local_cli_feature_commands_are_registered():
     assert "--destination-repo" in option_names
     assert "--input-dir" in option_names
     assert "--limit" in option_names
+    assert "--github-token" in option_names
+    assert "--github-token-prompt" in option_names
+
+    destination_command = features_command.commands["check-destination"]
+    destination_options = {
+        option
+        for parameter in destination_command.params
+        for option in getattr(parameter, "opts", [])
+    }
+    assert "--github-token" in destination_options
+    assert "--github-token-prompt" in destination_options
+
+
+def test_explicit_github_token_overrides_environment(monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "old-or-invalid-token")
+    assert _resolve_github_token("new-token", "GH_TOKEN") == "new-token"
+    assert _resolve_github_token(None, "GH_TOKEN") == "old-or-invalid-token"
+
+
+def test_github_token_resolution_trims_whitespace(monkeypatch):
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    assert _resolve_github_token("  pasted-token  ", "GH_TOKEN") == "pasted-token"
+
+
+def test_publisher_explains_private_repository_404_without_downloads():
+    class NotFoundSession(FakeGitHubSession):
+        def request(self, method, url, **kwargs):
+            self.calls.append((method, url, kwargs))
+            if method == "GET" and url.endswith("/repos/Arhanpg/ShortsLM-Personal-Features/"):
+                return FakeResponse(404, {"message": "Not Found"})
+            raise AssertionError("Validation must stop before branch access.")
+
+    try:
+        GitHubFeaturePublisher(
+            "Arhanpg/ShortsLM-Personal-Features",
+            "main",
+            "personal_pilot/features_v4_1_3",
+            "token-without-repo-access",
+            session=NotFoundSession(),
+        )
+    except RuntimeError as exc:
+        message = str(exc)
+        assert "HTTP 404" in message
+        assert "Contents: Read and write" in message
+        assert "No videos were downloaded" in message
+    else:
+        raise AssertionError("Publisher must reject inaccessible private destinations.")
+
+
+def test_vlm_annotation_template_is_unlabeled_and_evidence_linked():
+    record = {
+        "schema_version": "4.1.3",
+        "media": {
+            "platform": "youtube",
+            "media_id": "AbCdEf12345",
+            "sha256": "a" * 64,
+            "duration_ms": 12000,
+            "source_metadata": {
+                "canonical_url": "https://www.youtube.com/shorts/AbCdEf12345",
+                "title": "Test short",
+                "description": "Wait for the reveal",
+                "creator": "ExampleCreator",
+                "hashtags": ["shorts"],
+                "platform_native_metrics": {"views": 12345, "plays": None},
+                "observed_at": "2026-12-01T12:00:00Z",
+            },
+        },
+        "rights": {"status": "NOT_ASSESSED", "model_training_permitted": False},
+        "features": {"hook_first_speech_s": {"value": 0.4, "unit": "s"}},
+        "modalities": {"asr": {"status": "complete"}, "ocr": {"status": "partial"}},
+        "events": [
+            {"event_id": "speech_00000", "event_type": "speech_segment", "modality": "audio"},
+            {"event_id": "ocr_00000", "event_type": "ocr_text_span", "modality": "visual"},
+            {"event_id": "cut_00000", "event_type": "cut_candidate", "modality": "visual"},
+        ],
+    }
+
+    template = build_vlm_annotation_template(record)
+
+    assert template["annotation"]["status"] == "UNLABELED"
+    assert template["annotation"]["labels"] is None
+    assert template["evidence"]["event_references"]["transcript"] == ["speech_00000"]
+    assert template["evidence"]["event_references"]["ocr"] == ["ocr_00000"]
+    assert template["visual_assets"]["status"] == "NOT_EXPORTED_BY_BASELINE"
+    assert template["training_eligibility"]["eligible_for_finetuning"] is False
+    assert "model_training_permission_not_confirmed" in (
+        template["training_eligibility"]["blocking_reasons"]
+    )
+    assert template["target_fields"]["attention_and_engagement_hypotheses"][
+        "causal_status"
+    ] == "HYPOTHESIS_NOT_ESTABLISHED"
+
+
+def test_build_upload_files_includes_vlm_annotation_and_sanitizes_path(tmp_path):
+    item = URLItem("youtube", "AbCdEf12345", "https://www.youtube.com/shorts/AbCdEf12345")
+    output = tmp_path / "features"
+    output.mkdir()
+    (output / "feature.fe-v4.json").write_text(json.dumps({
+        "media": {"sha256": "a" * 64},
+        "artifacts": {
+            "tier_a": {"status": "unavailable"},
+            "tier_b": {"status": "complete", "path": str(output / "tier-b.sfdl.json")},
+            "feature_json_path": str(output / "feature.fe-v4.json"),
+            "vlm_annotation_template": {
+                "status": "UNLABELED_TEMPLATE",
+                "path": str(output / "vlm-annotation.json"),
+            },
+        },
+    }), encoding="utf-8")
+    (output / "tier-b.sfdl.json").write_text("{}", encoding="utf-8")
+    (output / "vlm-annotation.json").write_text("{}", encoding="utf-8")
+    record = {
+        "artifacts": {
+            "feature_json_path": str(output / "feature.fe-v4.json"),
+            "tier_b": {"path": str(output / "tier-b.sfdl.json")},
+            "tier_a": {"status": "unavailable"},
+            "vlm_annotation_template": {
+                "status": "UNLABELED_TEMPLATE",
+                "path": str(output / "vlm-annotation.json"),
+            },
+        }
+    }
+
+    files = build_upload_files(item, record, output, "personal_pilot/features_v4_1_4")
+    remote = "personal_pilot/features_v4_1_4/youtube/AbCdEf12345.vlm-annotation.json"
+    feature_remote = "personal_pilot/features_v4_1_4/youtube/AbCdEf12345.fe-v4.json"
+    feature_payload = json.loads(files[feature_remote].read_text(encoding="utf-8"))
+
+    assert remote in files
+    assert "path" not in feature_payload["artifacts"]["vlm_annotation_template"]
+    assert feature_payload["artifacts"]["vlm_annotation_template"]["remote_path"] == remote
+    assert str(tmp_path) not in json.dumps(feature_payload)
+
+
+def test_extract_one_preserves_download_metadata_and_writes_annotation_template(
+    monkeypatch, tmp_path
+):
+    item = URLItem(
+        "youtube",
+        "AbCdEf12345",
+        "https://www.youtube.com/shorts/AbCdEf12345",
+    )
+    media_path = tmp_path / "downloads" / "clip.mp4"
+    media_path.parent.mkdir()
+    media_path.write_bytes(b"mp4")
+    sidecar_path = media_path.with_suffix(".metadata.json")
+    sidecar_path.write_text(json.dumps({
+        "downloaded_at": "2026-12-01T12:00:00+00:00",
+        "candidate": {
+            "platform": "youtube",
+            "source_id": item.media_id,
+            "canonical_url": item.url,
+            "title": "Example title",
+            "description": "A short with #hook",
+            "creator": "ExampleCreator",
+            "hashtags": ["hook"],
+            "upload_date": "20261130",
+            "view_count": 100000,
+            "play_count": None,
+            "metric_source": "yt-dlp:view_count",
+            "metadata": {
+                "rights_status": "not_assessed",
+                "model_training_permitted": False,
+                "acquisition": {
+                    "extractor": "yt-dlp",
+                    "observed_at": "2026-12-01T12:00:00+00:00",
+                },
+                "platform_metadata": {
+                    "metric_name": "view_count",
+                    "metric_kind": "views",
+                    "metric_value_exact_as_reported": 100000,
+                    "view_count_exact_as_reported": 100000,
+                    "play_count_exact_as_reported": None,
+                    "like_count": 1200,
+                    "comment_count": 75,
+                },
+            },
+        },
+    }), encoding="utf-8")
+
+    runner = local_runner.LocalFeatureRunner.__new__(
+        local_runner.LocalFeatureRunner
+    )
+    runner.work_dir = tmp_path / "feature_work"
+    runner.ledger = object()
+    runner.max_duration_seconds = 180.0
+    runner.max_file_size_mb = 1000
+    runner.asr_model = "large-v3-turbo"
+    runner.devices = {"asr_device": "cuda", "ocr_prefer_gpu": False}
+    runner.asr_timeout_seconds = 300
+    runner.cpu_threads = 2
+    runner.ocr_max_frames = 12
+    runner.gpu_semaphore = Semaphore(1)
+
+    def fake_extract(*_args, **_kwargs):
+        output_dir = runner.work_dir / "features" / item.platform / item.media_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        feature_path = output_dir / "clip.fe-v4.json"
+        record = {
+            "schema_version": "4.1.3",
+            "media": {
+                "platform": item.platform,
+                "media_id": item.media_id,
+                "sha256": "a" * 64,
+                "duration_ms": 12000,
+            },
+            "provenance": {},
+            "rights": {
+                "status": "NOT_ASSESSED",
+                "model_training_permitted": False,
+            },
+            "features": {"hook_first_speech_s": {"value": 0.4}},
+            "modalities": {"asr": {"status": "complete"}, "ocr": {"status": "complete"}},
+            "events": [
+                {
+                    "event_id": "speech_00000",
+                    "event_type": "speech_segment",
+                    "modality": "audio",
+                }
+            ],
+            "artifacts": {
+                "feature_json_path": str(feature_path),
+                "tier_a": {"status": "unavailable"},
+                "tier_b": {"path": str(output_dir / "clip.sfdl.json")},
+            },
+        }
+        feature_path.write_text(json.dumps(record), encoding="utf-8")
+        return record
+
+    monkeypatch.setattr(local_runner, "extract_v4", fake_extract)
+    record, output_dir = runner._extract_one(item, media_path)
+
+    source = record["media"]["source_metadata"]
+    assert source["title"] == "Example title"
+    assert source["creator"] == "ExampleCreator"
+    assert source["published_at"] == "2026-11-30"
+    assert source["platform_native_metrics"]["metric_kind"] == "views"
+    assert source["platform_native_metrics"]["metric_value"] == 100000
+    assert record["rights"]["model_training_permitted"] is False
+    template_path = Path(record["artifacts"]["vlm_annotation_template"]["path"])
+    assert template_path.is_file()
+    template = json.loads(template_path.read_text(encoding="utf-8"))
+    assert template["annotation"]["status"] == "UNLABELED"
+    assert template["clip"]["metrics"]["metric_kind"] == "views"
+    assert template["training_eligibility"]["eligible_for_finetuning"] is False
+    updated_feature = json.loads(
+        Path(record["artifacts"]["feature_json_path"]).read_text(encoding="utf-8")
+    )
+    assert updated_feature["media"]["source_metadata"]["view_count"] == 100000
+    assert output_dir.is_dir()

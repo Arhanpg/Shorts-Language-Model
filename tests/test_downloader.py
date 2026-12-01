@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 import sys
-from types import ModuleType
+from datetime import UTC, datetime
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
-from shorts_intelligence.discovery.downloader import _download_with_ytdlp
+from shorts_intelligence.discovery.downloader import (
+    _download_instagram,
+    _download_with_ytdlp,
+    _safe_attribute,
+)
 from shorts_intelligence.discovery.models import DiscoveredCandidate
 
 
@@ -38,6 +44,16 @@ def test_downloader_prefers_node_runtime_when_node_is_available(monkeypatch, tmp
             media_path.write_bytes(b"fake-mp4")
             return {
                 "id": candidate.source_id,
+                "title": "A surprising short",
+                "description": "Watch until the end #Shorts #Comedy",
+                "uploader": "ExampleCreator",
+                "view_count": 123456,
+                "like_count": 4321,
+                "comment_count": 123,
+                "duration": 27.5,
+                "upload_date": "20261130",
+                "tags": ["comedy", "shorts"],
+                "extractor_key": "Youtube",
                 "requested_downloads": [{"filepath": str(media_path)}],
             }
 
@@ -54,6 +70,13 @@ def test_downloader_prefers_node_runtime_when_node_is_available(monkeypatch, tmp
     assert captured["options"]["js_runtimes"] == {
         "node": {"path": node_path}
     }
+    assert candidate.title == "A surprising short"
+    assert candidate.creator == "ExampleCreator"
+    assert candidate.view_count == 123456
+    assert candidate.duration_seconds == 27.5
+    assert "shorts" in candidate.hashtags
+    assert candidate.metadata["platform_metadata"]["like_count"] == 4321
+    assert candidate.metadata["acquisition"]["extractor"] == "yt-dlp"
 
 
 def test_instagram_access_and_transport_failures_are_classified_for_fast_stop():
@@ -68,3 +91,92 @@ def test_instagram_access_and_transport_failures_are_classified_for_fast_stop():
     # project's yt-dlp and gallery-dl fallback attempts.
     assert not _is_access_or_transport_failure(RuntimeError("Login required"))
     assert not _is_access_or_transport_failure(RuntimeError("unsupported media format"))
+
+
+def test_instaloader_preserves_native_caption_metric_and_extractor_metadata(
+    monkeypatch, tmp_path
+):
+    candidate = DiscoveredCandidate(
+        platform="instagram",
+        source_id="ABCde12345",
+        canonical_url="https://www.instagram.com/reel/ABCde12345/",
+        short_format_status="confirmed",
+    )
+    captured = {}
+
+    class FakeInstaloader:
+        def __init__(self, **kwargs):
+            captured["dirname_pattern"] = kwargs["dirname_pattern"]
+            self.context = object()
+
+        def load_session_from_file(self, *_args, **_kwargs):
+            raise AssertionError("No Instagram session was configured in this test.")
+
+        def download_post(self, post, target):
+            directory = Path(captured["dirname_pattern"].replace("{target}", target))
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "clip.mp4").write_bytes(b"instagram-mp4")
+
+    post = SimpleNamespace(
+        is_video=True,
+        caption="The reveal is at the end #comedy #reels",
+        owner_username="ExampleCreator",
+        video_view_count=98765,
+        video_play_count=87654,
+        likes=4321,
+        comments=123,
+        accessibility_caption="A person demonstrates a product",
+        title="A short example",
+        video_duration=18.2,
+        date_utc=datetime(2026, 11, 30, tzinfo=UTC),
+    )
+    module = ModuleType("instaloader")
+    module.Instaloader = FakeInstaloader
+    module.Post = SimpleNamespace(
+        from_shortcode=lambda _context, _shortcode: post
+    )
+    monkeypatch.setitem(sys.modules, "instaloader", module)
+
+    result = _download_instagram(
+        candidate,
+        tmp_path,
+        session_username=None,
+        session_file=None,
+    )
+
+    assert result.is_file()
+    assert candidate.description == post.caption
+    assert candidate.creator == "ExampleCreator"
+    assert candidate.view_count == 98765
+    assert candidate.play_count == 87654
+    assert candidate.metric_source == "instaloader:video_view_count+video_play_count"
+    assert candidate.title == "A short example"
+    assert candidate.hashtags == ["comedy", "reels"]
+    assert candidate.metadata["acquisition"]["extractor"] == "instaloader"
+    assert candidate.metadata["platform_metadata"]["metric_kind"] == "views_and_plays"
+    assert candidate.metadata["platform_metadata"]["views_exact_as_reported"] == 98765
+    assert candidate.metadata["platform_metadata"]["plays_exact_as_reported"] == 87654
+    assert candidate.metadata["platform_metadata"]["like_count"] == 4321
+    assert candidate.metadata["platform_metadata"]["comment_count"] == 123
+    assert candidate.metadata["platform_metadata"]["accessibility_caption"] == (
+        "A person demonstrates a product"
+    )
+
+
+def test_unavailable_optional_instagram_metadata_is_recorded_not_fatal():
+    candidate = DiscoveredCandidate(
+        platform="instagram",
+        source_id="ABCde12345",
+        canonical_url="https://www.instagram.com/reel/ABCde12345/",
+        short_format_status="confirmed",
+    )
+
+    class PartialPost:
+        @property
+        def likes(self):
+            raise RuntimeError("likes unavailable in this response")
+
+    assert _safe_attribute(PartialPost(), "likes", candidate=candidate) is None
+    assert candidate.metadata["metadata_warnings"] == [
+        "Optional Instaloader field likes unavailable: RuntimeError."
+    ]
