@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import getpass
 import json
 import os
 import re
@@ -1395,6 +1396,10 @@ def check_feature_destination(
         help="Fine-grained PAT. Overrides the token environment variable. Avoid saving tokens in shell history.",
     ),
     token_env: str = typer.Option("GH_TOKEN", "--token-env"),
+    github_token_prompt: bool = typer.Option(
+        False, "--github-token-prompt",
+        help="Prompt for the token without echoing or putting it in shell history.",
+    ),
     destination_repo: str = typer.Option(
         _DEFAULT_DESTINATION_REPO, "--destination-repo"
     ),
@@ -1405,9 +1410,15 @@ def check_feature_destination(
 ) -> None:
     """Verify token access to the private feature repository without downloading media."""
     token = _resolve_github_token(github_token, token_env)
+    if github_token_prompt:
+        if github_token is not None:
+            console.print("[red]Use either --github-token or --github-token-prompt, not both.[/red]")
+            raise typer.Exit(code=2)
+        token = getpass.getpass("GitHub fine-grained token (input hidden): ").strip()
     if not token:
         console.print(
-            f"[red]No GitHub token supplied.[/red] Pass --github-token or set {token_env}."
+            f"[red]No GitHub token supplied.[/red] Pass --github-token, use "
+            f"--github-token-prompt, or set {token_env}."
         )
         raise typer.Exit(code=2)
     try:
@@ -1442,6 +1453,11 @@ def run_local_features(
         "--github-token",
         help="Fine-grained PAT. Overrides the environment token; it may be saved in shell history/process arguments.",
     ),
+    github_token_prompt: bool = typer.Option(
+        False,
+        "--github-token-prompt",
+        help="Prompt for the token without echoing or putting it in shell history.",
+    ),
     asr_model: str = typer.Option("large-v3-turbo", "--asr-model"),
     device: Literal["auto", "cuda", "cpu"] = typer.Option("auto", "--device"),
     asr_timeout_seconds: int = typer.Option(300, "--asr-timeout-seconds", min=30, max=3600),
@@ -1463,9 +1479,15 @@ def run_local_features(
 ) -> None:
     """Process the next N unique URLs, publish each clip, then clean local media/features."""
     token = _resolve_github_token(github_token, token_env)
+    if github_token_prompt:
+        if github_token is not None:
+            console.print("[red]Use either --github-token or --github-token-prompt, not both.[/red]")
+            raise typer.Exit(code=2)
+        token = getpass.getpass("GitHub fine-grained token (input hidden): ").strip()
     if not dry_run and not token:
         console.print(
-            f"[red]Missing GitHub token.[/red] Pass --github-token or set {token_env}. "
+            f"[red]Missing GitHub token.[/red] Pass --github-token, use "
+            f"--github-token-prompt, or set {token_env}. "
             "The token must access the private destination repository with Contents: Read and write."
         )
         raise typer.Exit(code=2)
