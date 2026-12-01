@@ -316,13 +316,13 @@ shorts-lm features check-destination --github-token-prompt --destination-repo "A
 Run a five-video smoke test:
 
 ```powershell
-shorts-lm features run --input-dir "D:\\Shorts LLM\\Shorts-Language-Model\\data\\discovered_urls" --limit 5 --platform all --download-workers 4 --feature-workers 2 --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_4" --asr-model large-v3-turbo --device auto --ocr-device auto --github-token-prompt
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 5 --platform all --download-workers 4 --feature-workers 2 --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_4" --asr-model large-v3-turbo --device auto --ocr-device auto --github-token-prompt
 ```
 
 To paste the token directly into the command, replace `YOUR_TOKEN` below. **This can store the token in PowerShell history and process arguments.** The safer `--github-token-prompt` option avoids that.
 
 ```powershell
-shorts-lm features run --input-dir "D:\\Shorts LLM\\Shorts-Language-Model\\data\\discovered_urls" --limit 1000 --platform all --download-workers 4 --feature-workers 2 --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_4" --asr-model large-v3-turbo --device auto --ocr-device auto --github-token "YOUR_TOKEN"
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 1000 --platform all --download-workers 4 --feature-workers 2 --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_4" --asr-model large-v3-turbo --device auto --ocr-device auto --github-token 'YOUR_TOKEN'
 ```
 
 See [Local Windows Feature Runner](docs/LOCAL_WINDOWS_FEATURE_RUNNER.md) for the complete installation, authentication, resume, cleanup and VLM-annotation details. The VLM annotation JSON is not itself a training label; frame images and human-reviewed labels are still required before visual fine-tuning.
