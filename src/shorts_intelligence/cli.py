@@ -24,6 +24,7 @@ from shorts_intelligence.analyzer import analyze_video
 from shorts_intelligence.campaign import campaign_app
 from shorts_intelligence.config import AnalyzerConfig
 from shorts_intelligence.discovery.cli import discovery_app
+from shorts_intelligence.fe_v4.local_runner import features_app
 from shorts_intelligence.media.probe import MediaError
 from shorts_intelligence.phase4 import phase4_app
 from shorts_intelligence.pilot.cli import pilot_app
@@ -263,6 +264,7 @@ def version() -> None:
 
 app.add_typer(pilot_app, name="pilot")
 app.add_typer(discovery_app, name="discover")
+app.add_typer(features_app, name="features")
 app.add_typer(phase4_app, name="phase4")
 app.add_typer(campaign_app, name="campaign")
 app.add_typer(url_collection_app, name="urls")
