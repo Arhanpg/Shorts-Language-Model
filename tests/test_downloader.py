@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import sys
-from types import ModuleType
+from datetime import UTC, datetime
+from types import ModuleType, SimpleNamespace
 
-from shorts_intelligence.discovery.downloader import _download_with_ytdlp
+from shorts_intelligence.discovery.downloader import _download_instagram, _download_with_ytdlp
 from shorts_intelligence.discovery.models import DiscoveredCandidate
 
 
@@ -85,3 +86,59 @@ def test_instagram_access_and_transport_failures_are_classified_for_fast_stop():
     # project's yt-dlp and gallery-dl fallback attempts.
     assert not _is_access_or_transport_failure(RuntimeError("Login required"))
     assert not _is_access_or_transport_failure(RuntimeError("unsupported media format"))
+
+
+def test_instaloader_preserves_native_caption_metric_and_extractor_metadata(
+    monkeypatch, tmp_path
+):
+    candidate = DiscoveredCandidate(
+        platform="instagram",
+        source_id="ABCde12345",
+        canonical_url="https://www.instagram.com/reel/ABCde12345/",
+        short_format_status="confirmed",
+    )
+    captured = {}
+
+    class FakeInstaloader:
+        def __init__(self, **kwargs):
+            captured["dirname_pattern"] = kwargs["dirname_pattern"]
+            self.context = object()
+
+        def load_session_from_file(self, *_args, **_kwargs):
+            raise AssertionError("No Instagram session was configured in this test.")
+
+        def download_post(self, post, target):
+            directory = Path(captured["dirname_pattern"].replace("{target}", target))
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "clip.mp4").write_bytes(b"instagram-mp4")
+
+    post = SimpleNamespace(
+        is_video=True,
+        caption="The reveal is at the end #comedy #reels",
+        owner_username="ExampleCreator",
+        video_view_count=98765,
+        video_duration=18.2,
+        date_utc=datetime(2026, 11, 30, tzinfo=UTC),
+    )
+    module = ModuleType("instaloader")
+    module.Instaloader = FakeInstaloader
+    module.Post = SimpleNamespace(
+        from_shortcode=lambda _context, _shortcode: post
+    )
+    monkeypatch.setitem(sys.modules, "instaloader", module)
+
+    result = _download_instagram(
+        candidate,
+        tmp_path,
+        session_username=None,
+        session_file=None,
+    )
+
+    assert result.is_file()
+    assert candidate.description == post.caption
+    assert candidate.creator == "ExampleCreator"
+    assert candidate.play_count == 98765
+    assert candidate.metric_source == "instaloader:video_view_count"
+    assert candidate.hashtags == ["comedy", "reels"]
+    assert candidate.metadata["acquisition"]["extractor"] == "instaloader"
+    assert candidate.metadata["platform_metadata"]["metric_kind"] == "plays"
