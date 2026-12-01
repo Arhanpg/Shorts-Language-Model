@@ -5,7 +5,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
-from shorts_intelligence.discovery.downloader import (\n    _download_instagram,\n    _download_with_ytdlp,\n    _safe_attribute,\n)
+from shorts_intelligence.discovery.downloader import (
+    _download_instagram,
+    _download_with_ytdlp,
+    _safe_attribute,
+)
 from shorts_intelligence.discovery.models import DiscoveredCandidate
 
 
