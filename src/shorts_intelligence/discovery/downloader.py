@@ -17,24 +17,6 @@ class DownloadError(RuntimeError):
     """A source-specific downloader could not produce a local MP4."""
 
 
-class RateLimitError(DownloadError):
-    """A source has rate-limited the request; pause that platform instead of retrying."""
-
-
-def _is_rate_limit_failure(error: BaseException) -> bool:
-    """Recognize explicit HTTP 429/rate-limit responses without broad substring guesses."""
-    message = str(error).casefold()
-    markers = (
-        "http error 429",
-        "http 429",
-        "429 too many requests",
-        "too many requests",
-        "rate limit",
-        "ratelimit",
-    )
-    return any(marker in message for marker in markers)
-
-
 def _is_access_or_transport_failure(error: BaseException) -> bool:
     """Identify hard blocks where trying more extractors would only amplify requests.
 
@@ -159,10 +141,6 @@ def _download_instagram(
         except DownloadError:
             raise
         except Exception as exc:
-            if _is_rate_limit_failure(exc):
-                raise RateLimitError(
-                    f"Instagram rate limit reached for {candidate.canonical_url}: {exc}"
-                ) from exc
             raise DownloadError(f"Instaloader failed for {candidate.canonical_url}: {exc}") from exc
 
         videos = [p for p in temp_root.rglob("*") if p.is_file() and p.suffix.lower() == ".mp4"]
@@ -213,14 +191,7 @@ def download_candidate(
     output_dir = output_dir.expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     if candidate.platform == "youtube":
-        try:
-            media_path = _download_with_ytdlp(candidate, output_dir)
-        except DownloadError as exc:
-            if _is_rate_limit_failure(exc):
-                raise RateLimitError(
-                    f"YouTube rate limit reached; pause this platform before retrying: {exc}"
-                ) from exc
-            raise
+        media_path = _download_with_ytdlp(candidate, output_dir)
     else:
         try:
             media_path = _download_instagram(
@@ -229,13 +200,7 @@ def download_candidate(
                 session_username=instagram_session_username,
                 session_file=instagram_session_file,
             )
-        except RateLimitError:
-            raise
         except DownloadError as instaloader_error:
-            if _is_rate_limit_failure(instaloader_error):
-                raise RateLimitError(
-                    f"Instagram rate limit reached; no extractor fallback attempted: {instaloader_error}"
-                ) from instaloader_error
             # Do not cascade more extractors after access denials or network outages.
             if _is_access_or_transport_failure(instaloader_error):
                 raise DownloadError(
@@ -244,10 +209,6 @@ def download_candidate(
             try:
                 media_path = _download_with_ytdlp(candidate, output_dir)
             except DownloadError as ytdlp_error:
-                if _is_rate_limit_failure(ytdlp_error):
-                    raise RateLimitError(
-                        f"Instagram rate limit reached; no further extractor fallback attempted: {ytdlp_error}"
-                    ) from ytdlp_error
                 if _is_access_or_transport_failure(ytdlp_error):
                     raise DownloadError(
                         f"Instagram access/transport failure; stopped fallback attempts: {ytdlp_error}"
@@ -255,11 +216,6 @@ def download_candidate(
                 try:
                     media_path = _download_gallery_dl(candidate, output_dir)
                 except (DownloadError, subprocess.TimeoutExpired) as gallery_error:
-                    if _is_rate_limit_failure(gallery_error):
-                        raise RateLimitError(
-                            "Instagram rate limit reached in gallery-dl; pause this platform: "
-                            f"{gallery_error}"
-                        ) from gallery_error
                     raise DownloadError(
                         "Instagram download attempts failed: "
                         f"Instaloader ({instaloader_error}); yt-dlp ({ytdlp_error}); "
