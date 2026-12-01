@@ -551,11 +551,17 @@ def build_upload_files(
     return files
 
 
-def detect_local_devices(device: str = "auto") -> dict[str, Any]:
-    """Verify CTranslate2/Paddle CUDA separately; nvidia-smi alone is not enough."""
+def detect_local_devices(
+    device: str = "auto",
+    ocr_device: str = "auto",
+) -> dict[str, Any]:
+    """Verify CTranslate2/Paddle CUDA separately and protect small laptop VRAM."""
     if device not in {"auto", "cuda", "cpu"}:
         raise ValueError("device must be auto, cuda or cpu")
+    if ocr_device not in {"auto", "cuda", "cpu"}:
+        raise ValueError("ocr_device must be auto, cuda or cpu")
     gpu_name = None
+    gpu_memory_mb: int | None = None
     import shutil as _shutil
     nvidia_smi = _shutil.which("nvidia-smi")
     if nvidia_smi:
@@ -566,6 +572,9 @@ def detect_local_devices(device: str = "auto") -> dict[str, Any]:
         )
         if result.returncode == 0 and result.stdout.strip():
             gpu_name = result.stdout.strip().splitlines()[0]
+            memory_match = re.search(r"(\d+)\s*MiB", gpu_name, flags=re.IGNORECASE)
+            if memory_match:
+                gpu_memory_mb = int(memory_match.group(1))
     asr_cuda_count = 0
     try:
         import ctranslate2
@@ -580,12 +589,23 @@ def detect_local_devices(device: str = "auto") -> dict[str, Any]:
     except Exception:
         pass
     asr_device = "cpu" if device == "cpu" or asr_cuda_count < 1 else "cuda"
+    if ocr_device == "cpu":
+        ocr_prefer_gpu = False
+    elif ocr_device == "cuda":
+        ocr_prefer_gpu = ocr_cuda_count > 0
+    else:
+        # A 4 GB RTX 3050 cannot comfortably retain ASR and OCR models together.
+        # Keep ASR on CUDA and run OCR on CPU by default on <=6 GB cards.
+        low_vram = gpu_memory_mb is not None and gpu_memory_mb <= 6144
+        ocr_prefer_gpu = ocr_cuda_count > 0 and not (asr_device == "cuda" and low_vram)
     return {
         "gpu_name": gpu_name,
+        "gpu_memory_mb": gpu_memory_mb,
         "asr_cuda_count": asr_cuda_count,
         "asr_device": asr_device,
         "ocr_cuda_count": ocr_cuda_count,
-        "ocr_prefer_gpu": ocr_cuda_count > 0,
+        "ocr_device": "cuda" if ocr_prefer_gpu else "cpu",
+        "ocr_prefer_gpu": ocr_prefer_gpu,
     }
 
 
@@ -605,7 +625,8 @@ class LocalFeatureRunner:
         destination_branch: str, destination_prefix: str, token: str,
         asr_model: str, device: str, asr_timeout_seconds: int,
         cpu_threads: int, max_duration_seconds: float, max_file_size_mb: int,
-        ocr_max_frames: int, instagram_session_username: str | None = None,
+        ocr_max_frames: int, ocr_device: str = "auto",
+        instagram_session_username: str | None = None,
         instagram_session_file: Path | None = None, dry_run: bool = False,
     ):
         if limit < 1 or download_workers < 1 or feature_workers < 1:
@@ -634,7 +655,7 @@ class LocalFeatureRunner:
         self.instagram_session_file = instagram_session_file
         self.dry_run = dry_run
         self.store = LocalFeatureStore(self.state_db)
-        self.devices = detect_local_devices(device)
+        self.devices = detect_local_devices(device, ocr_device)
         self.publisher = None if dry_run else GitHubFeaturePublisher(
             destination_repo, destination_branch, self.destination_prefix, token
         )
@@ -1038,6 +1059,10 @@ def run_local_features(
     max_duration_seconds: float = typer.Option(180.0, "--max-duration-seconds", min=1.0, max=1800.0),
     max_file_size_mb: int = typer.Option(1000, "--max-file-size-mb", min=1, max=10000),
     ocr_max_frames: int = typer.Option(12, "--ocr-max-frames", min=1, max=48),
+    ocr_device: Literal["auto", "cuda", "cpu"] = typer.Option(
+        "auto", "--ocr-device",
+        help="auto uses CPU OCR on low-VRAM cards while ASR uses CUDA; cuda is an explicit override.",
+    ),
     instagram_session_username: str | None = typer.Option(None, "--instagram-session-username"),
     instagram_session_file: Path | None = typer.Option(None, "--instagram-session-file"),
     dry_run: bool = typer.Option(False, "--dry-run"),
@@ -1062,6 +1087,7 @@ def run_local_features(
         asr_timeout_seconds=asr_timeout_seconds, cpu_threads=cpu_threads,
         max_duration_seconds=max_duration_seconds, max_file_size_mb=max_file_size_mb,
         ocr_max_frames=ocr_max_frames,
+        ocr_device=ocr_device,
         instagram_session_username=instagram_session_username,
         instagram_session_file=instagram_session_file, dry_run=dry_run,
     )
