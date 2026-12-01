@@ -22,6 +22,7 @@ from shorts_intelligence.fe_v4.local_runner import (
     load_url_inventory,
 )
 
+
 def test_canonicalize_youtube_and_instagram_links():
     yt = canonicalize_url(
         "youtube",
