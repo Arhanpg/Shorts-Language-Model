@@ -188,6 +188,19 @@ def test_publisher_creates_one_atomic_commit_for_video_artifacts(tmp_path):
     ) == 1
 
 
+def test_publisher_write_errors_explain_missing_contents_scope():
+    response = FakeResponse(
+        403,
+        {"message": "Resource not accessible by personal access token"},
+        text="Resource not accessible by personal access token",
+    )
+    error = GitHubFeaturePublisher._write_error(
+        "create the feature artifact", response
+    )
+    assert "HTTP 403" in str(error)
+    assert "Contents: Read and write" in str(error)
+
+
 def test_publisher_refuses_public_destination():
     class PublicSession(FakeGitHubSession):
         def request(self, method, url, **kwargs):
