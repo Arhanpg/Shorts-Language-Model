@@ -69,6 +69,7 @@ def _capture_youtube_metadata(
     views = _safe_nonnegative_int(info.get("view_count"))
     if views is not None:
         candidate.view_count = views
+        candidate.metric_source = "yt-dlp:view_count"
     duration = info.get("duration")
     try:
         if duration is not None and float(duration) > 0:
@@ -92,6 +93,9 @@ def _capture_youtube_metadata(
             "observed_at": datetime.now(UTC).isoformat(),
         },
         "platform_metadata": {
+            "metric_name": "view_count",
+            "metric_kind": "views",
+            "metric_value_exact_as_reported": views,
             "view_count_exact_as_reported": views,
             "like_count": _safe_nonnegative_int(info.get("like_count")),
             "comment_count": _safe_nonnegative_int(info.get("comment_count")),
@@ -216,6 +220,7 @@ def _download_instagram(
             )
             if play_count is not None:
                 candidate.play_count = play_count
+                candidate.metric_source = "instaloader:video_view_count"
             duration = getattr(post, "video_duration", None)
             try:
                 if duration is not None and float(duration) > 0:
@@ -234,6 +239,9 @@ def _download_instagram(
                     "observed_at": datetime.now(UTC).isoformat(),
                 },
                 "platform_metadata": {
+                    "metric_name": "video_view_count",
+                    "metric_kind": "plays",
+                    "metric_value_exact_as_reported": play_count,
                     "play_count_exact_as_reported": play_count,
                 },
             })
