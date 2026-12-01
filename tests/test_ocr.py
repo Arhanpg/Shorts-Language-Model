@@ -168,3 +168,14 @@ def test_ocr_duplicate_quality_flags_and_temporal_tracking():
     assert enriched[0].track_id == enriched[2].track_id
     assert enriched[2].track_start_seconds == 0.0
     assert enriched[2].track_end_seconds == 1.5
+
+
+def test_normalized_box_union_area_does_not_double_count_overlaps():
+    from shorts_intelligence.telemetry.ocr import _normalized_box_union_area
+
+    area = _normalized_box_union_area([
+        [0.0, 0.0, 0.5, 0.5],
+        [0.25, 0.0, 0.75, 0.5],
+    ])
+
+    assert abs(area - 0.375) < 1e-9
