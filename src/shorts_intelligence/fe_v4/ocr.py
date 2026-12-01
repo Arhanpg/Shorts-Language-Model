@@ -18,14 +18,27 @@ _LANGUAGE_MODELS: dict[str, tuple[str, str | None]] = {
     "sa": ("sa", "PP-OCRv5"), "sanskrit": ("sa", "PP-OCRv5"),
     "ta": ("ta", "PP-OCRv5"), "tamil": ("ta", "PP-OCRv5"),
     "te": ("te", "PP-OCRv5"), "telugu": ("te", "PP-OCRv5"),
+    "th": ("th", "PP-OCRv5"), "thai": ("th", "PP-OCRv5"),
     "kn": ("ka", "PP-OCRv3"), "kannada": ("ka", "PP-OCRv3"),
 }
 
 
-def resolve_ocr_language(source_language: str | None) -> tuple[str, str | None, str | None]:
-    """Resolve ASR language into a PaddleOCR model hint; expose unsupported fallbacks."""
+def resolve_ocr_language(
+    source_language: str | None,
+) -> tuple[str | None, str | None, str | None]:
+    """Resolve ASR language to an OCR model hint without mislabeling unknown text as English.
+
+    ASR language is only a hint: spoken language and on-screen text can differ.
+    Unsupported or unknown languages use PaddleOCR's default multilingual model
+    rather than forcing the English recognizer, and are explicitly marked partial.
+    """
     if not source_language:
-        return "en", None, "ASR language unavailable; OCR used the English model as a fallback."
+        return (
+            None,
+            None,
+            "ASR language unavailable; PaddleOCR default multilingual model used. "
+            "Visible-text language coverage is not guaranteed.",
+        )
     key = source_language.strip().casefold().replace("_", "-")
     if key in _LANGUAGE_MODELS:
         language, version = _LANGUAGE_MODELS[key]
@@ -34,9 +47,10 @@ def resolve_ocr_language(source_language: str | None) -> tuple[str, str | None, 
     if short_key in _LANGUAGE_MODELS:
         language, version = _LANGUAGE_MODELS[short_key]
         return language, version, None
-    return "en", None, (
+    return None, None, (
         f"ASR language {source_language!r} has no configured PaddleOCR model mapping; "
-        "English fallback used."
+        "PaddleOCR default multilingual model used instead of forcing English. "
+        "Visible-text language coverage is not guaranteed."
     )
 
 
