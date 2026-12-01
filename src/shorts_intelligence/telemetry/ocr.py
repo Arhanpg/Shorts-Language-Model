@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+import threading
+from collections import OrderedDict
+from difflib import SequenceMatcher
 from typing import Any
 
 import numpy as np
@@ -14,6 +17,65 @@ logger = logging.getLogger(__name__)
 
 class OCRError(RuntimeError):
     """Raised when an OCR engine fails to initialize or execute."""
+
+
+# PaddleOCR pipelines are expensive to construct. Keep a small cache per worker
+# thread: this avoids reloading weights on every clip without sharing one mutable
+# predictor across concurrent inference threads.
+_ENGINE_LOCAL = threading.local()
+_MAX_CACHED_ENGINES_PER_THREAD = 3
+
+
+def _cached_paddle_engine(
+    factory: Any,
+    options: dict[str, Any],
+) -> tuple[Any, str, bool]:
+    cache_value = getattr(_ENGINE_LOCAL, "engines", None)
+    cache: OrderedDict[tuple[Any, ...], tuple[Any, str]] = (
+        cache_value
+        if isinstance(cache_value, OrderedDict)
+        else OrderedDict(cache_value or {})
+    )
+    _ENGINE_LOCAL.engines = cache
+    key = tuple(sorted(options.items()))
+    if key in cache:
+        cache.move_to_end(key)
+        engine, version = cache[key]
+        return engine, version, True
+
+    try:
+        engine = factory(**options)
+        version = "paddleocr-3"
+    except TypeError:
+        # Compatibility path for legacy PaddleOCR 2.x constructor signatures.
+        engine = factory(
+            use_angle_cls=True,
+            lang=options.get("lang") or "en",
+            show_log=False,
+            use_gpu=options.get("device") == "gpu:0",
+        )
+        version = "paddleocr-2"
+
+    cache[key] = (engine, version)
+    while len(cache) > _MAX_CACHED_ENGINES_PER_THREAD:
+        _old_key, (old_engine, _old_version) = cache.popitem(last=False)
+        close = getattr(old_engine, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                logger.debug("Ignoring error while closing an evicted OCR engine.", exc_info=True)
+    return engine, version, False
+
+
+def _result_payload(result: Any) -> dict[str, Any]:
+    data = getattr(result, "json", {})
+    if callable(data):
+        data = data()
+    if not isinstance(data, dict):
+        return {}
+    nested = data.get("res")
+    return nested if isinstance(nested, dict) else data
 
 
 def _ocr_script(text: str) -> str:
@@ -47,14 +109,24 @@ def _bbox_iou(left: list[float] | None, right: list[float] | None) -> float:
 
 
 def _enrich_ocr_spans(spans, selected_frames, confidence_threshold: float):
-    """Keep every raw detection; add normalized geometry, script, QA flags and temporal IDs."""
+    """Preserve raw detections while adding duplicate QA and meaningful text tracks."""
     import unicodedata
 
     dimensions = {
         evidence.frame_index: (image.shape[1], image.shape[0])
         for evidence, image in selected_frames
     }
+    sample_times = sorted({float(evidence.timestamp_seconds) for evidence, _ in selected_frames})
+    gaps = [
+        right - left
+        for left, right in zip(sample_times, sample_times[1:])
+        if right > left
+    ]
+    median_gap = float(np.median(gaps)) if gaps else 1.0
+    max_track_gap = max(2.0, min(8.0, median_gap * 2.25))
+
     prepared = []
+    by_frame: dict[int, list[Any]] = {}
     for span in spans:
         normalized_text = " ".join(unicodedata.normalize("NFC", span.text).split())
         width, height = dimensions.get(span.frame_index, (0, 0))
@@ -67,6 +139,7 @@ def _enrich_ocr_spans(spans, selected_frames, confidence_threshold: float):
                 min(1.0, max(0.0, float(box[2]) / width)),
                 min(1.0, max(0.0, float(box[3]) / height)),
             ]
+
         script = _ocr_script(normalized_text)
         flags = []
         if span.confidence < confidence_threshold:
@@ -74,32 +147,74 @@ def _enrich_ocr_spans(spans, selected_frames, confidence_threshold: float):
         short_ambiguous = len(normalized_text) == 1 and script in {"Latn", "Zyyy"}
         if short_ambiguous:
             flags.append("short_text_candidate")
-        # A one-character CJK/Indic token can be valid; retain it when confidence passes.
-        accepted = span.confidence >= confidence_threshold and not short_ambiguous
-        prepared.append(span.model_copy(update={
+        if 1 < len(normalized_text) <= 2:
+            flags.append("very_short_text_candidate")
+        if normalized_box is None:
+            flags.append("missing_or_invalid_bbox")
+        if normalized_box and (
+            normalized_box[0] <= 0.005
+            or normalized_box[1] <= 0.005
+            or normalized_box[2] >= 0.995
+            or normalized_box[3] >= 0.995
+        ):
+            flags.append("bbox_touches_frame_edge")
+
+        duplicate = False
+        if normalized_box:
+            for previous in by_frame.get(span.frame_index, []):
+                previous_box = previous.bbox_normalized_xyxy
+                if not previous_box or _bbox_iou(normalized_box, previous_box) < 0.70:
+                    continue
+                previous_text = previous.text_normalized.casefold()
+                current_text = normalized_text.casefold()
+                similarity = SequenceMatcher(None, current_text, previous_text).ratio()
+                if similarity >= 0.60 or current_text in previous_text or previous_text in current_text:
+                    duplicate = True
+                    break
+        if duplicate:
+            flags.append("overlapping_same_frame_duplicate")
+
+        accepted = (
+            span.confidence >= confidence_threshold
+            and not short_ambiguous
+            and not any(flag in flags for flag in (
+                "very_short_text_candidate",
+                "bbox_touches_frame_edge",
+                "missing_or_invalid_bbox",
+            ))
+            and not duplicate
+        )
+        enriched = span.model_copy(update={
             "text_normalized": normalized_text,
             "script": script,
             "bbox_normalized_xyxy": normalized_box,
             "quality_status": "accepted_candidate" if accepted else "needs_review",
             "quality_flags": flags,
             "accepted_candidate": accepted,
-        }))
+        })
+        prepared.append(enriched)
+        by_frame.setdefault(span.frame_index, []).append(enriched)
 
+    # Track repeated strings between sampled frames. The sampling interval in
+    # the pilot was often about 1.36s, so the former 1.25s limit prevented
+    # persistent on-screen text from ever becoming a temporal track.
     tracks = []
     output = []
     for span in sorted(prepared, key=lambda item: (item.timestamp_seconds, item.frame_index)):
-        key = span.text_normalized.casefold() if span.text_normalized else span.text
+        key = span.text_normalized.casefold() if span.text_normalized else span.text.casefold()
         best_track = None
-        best_iou = 0.0
+        best_score = 0.0
         for track in tracks:
-            if track["key"] != key:
-                continue
             gap = span.timestamp_seconds - track["last_time"]
-            if gap < 0 or gap > 1.25:
+            if gap < 0 or gap > max_track_gap:
+                continue
+            similarity = SequenceMatcher(None, key, track["key"]).ratio()
+            if similarity < 0.88:
                 continue
             overlap = _bbox_iou(span.bbox_normalized_xyxy, track["last_box"])
-            if overlap >= 0.25 and overlap >= best_iou:
-                best_track, best_iou = track, overlap
+            score = similarity * (0.5 + 0.5 * overlap)
+            if (overlap >= 0.15 or similarity >= 0.97) and score > best_score:
+                best_track, best_score = track, score
         if best_track is None:
             best_track = {
                 "key": key,
@@ -118,6 +233,39 @@ def _enrich_ocr_spans(spans, selected_frames, confidence_threshold: float):
         }))
     return output
 
+
+def _normalized_box_union_area(boxes: list[list[float]]) -> float:
+    """Exact union area for normalized rectangles, avoiding duplicate-box inflation."""
+    valid = [
+        [max(0.0, min(1.0, float(v))) for v in box[:4]]
+        for box in boxes if box and len(box) >= 4
+    ]
+    valid = [box for box in valid if box[2] > box[0] and box[3] > box[1]]
+    if not valid:
+        return 0.0
+    x_edges = sorted({value for box in valid for value in (box[0], box[2])})
+    total = 0.0
+    for left, right in zip(x_edges, x_edges[1:]):
+        if right <= left:
+            continue
+        middle = (left + right) / 2
+        intervals = sorted(
+            (box[1], box[3])
+            for box in valid
+            if box[0] < middle < box[2]
+        )
+        covered_y = 0.0
+        if intervals:
+            low, high = intervals[0]
+            for next_low, next_high in intervals[1:]:
+                if next_low <= high:
+                    high = max(high, next_high)
+                else:
+                    covered_y += high - low
+                    low, high = next_low, next_high
+            covered_y += high - low
+        total += (right - left) * covered_y
+    return min(1.0, max(0.0, total))
 
 
 def run_ocr(
@@ -184,42 +332,10 @@ def run_ocr(
         chosen_map.values(), key=lambda item: item[0].timestamp_seconds
     )[:max_frames]
 
-    if language is None and ocr_version is None:
-        try:
-            from vidtrace.vision.ocr import PaddleOCREngine
-    
-            engine = PaddleOCREngine(prefer_gpu=prefer_gpu)
-            spans: list[OCRSpan] = []
-            try:
-                for evidence, image in chosen:
-                    boxes, _variant = engine.run(image)
-                    for box in boxes:
-                        text = str(box.text).strip()
-                        if not text:
-                            continue
-                        spans.append(OCRSpan(
-                            timestamp_seconds=evidence.timestamp_seconds,
-                            text=text,
-                            confidence=min(1.0, max(0.0, float(box.confidence))),
-                            bbox_xyxy=[
-                                int(box.x1), int(box.y1), int(box.x2), int(box.y2)
-                            ],
-                            engine="vidtrace-paddleocr",
-                            frame_index=evidence.frame_index,
-                        ))
-                actual_device = str(getattr(engine, "device", "unknown")).replace(":", "-")
-                return _enrich_ocr_spans(spans, chosen, confidence_threshold), f"vidtrace-paddleocr-{actual_device}"
-            finally:
-                close = getattr(engine, "close", None)
-                if callable(close):
-                    close()
-        except ImportError:
-            pass
-        except Exception as exc:
-            raise OCRError(
-                f"VidTrace PaddleOCR adapter failed: {type(exc).__name__}: {exc}"
-            ) from exc
-    
+    # Always use the direct PaddleOCR API below. The previous VidTrace wrapper
+    # instantiated a fresh model for each video and inferred each frame one by
+    # one, defeating model reuse and batching on the long-running Colab workers.
+
     try:
         from paddleocr import PaddleOCR
     except ImportError as exc:
@@ -234,51 +350,65 @@ def run_ocr(
             "use_doc_unwarping": False,
             "use_textline_orientation": False,
             "device": "gpu:0" if prefer_gpu and paddle_cuda_available else "cpu",
-            # When language is unknown, omit lang so PaddleOCR selects its
-            # default multilingual model. Never convert unknown into English.
-            # Disable MKL-DNN to avoid the previously observed oneDNN/PIR CPU path.
             "enable_mkldnn": False,
         }
         if language:
             constructor_options["lang"] = language
         if ocr_version:
             constructor_options["ocr_version"] = ocr_version
-        engine: Any = PaddleOCR(**constructor_options)
-        version = "paddleocr-3"
-    except TypeError:
-        engine = PaddleOCR(
-            use_angle_cls=True, lang=language or "en", show_log=False,
-            use_gpu=prefer_gpu and paddle_cuda_available
+        engine, version, cache_hit = _cached_paddle_engine(
+            PaddleOCR, constructor_options
         )
-        version = "paddleocr-2"
+    except Exception as exc:
+        raise OCRError(
+            f"PaddleOCR initialization failed: {type(exc).__name__}: {exc}"
+        ) from exc
 
-    spans = []
     actual_device = "gpu-0" if prefer_gpu and paddle_cuda_available else "cpu"
-    for evidence, image in chosen:
-        if version == "paddleocr-3":
-            results = engine.predict(image)
-            for result in results:
-                data = getattr(result, "json", {})
-                if callable(data):
-                    data = data()
-                if isinstance(data, dict) and "res" in data:
-                    data = data["res"]
-                texts = data.get("rec_texts", []) if isinstance(data, dict) else []
-                scores = data.get("rec_scores", []) if isinstance(data, dict) else []
-                boxes = data.get("rec_boxes", []) if isinstance(data, dict) else []
-                for index, text in enumerate(texts):
-                    if not str(text).strip():
-                        continue
-                    box = boxes[index] if index < len(boxes) else None
-                    spans.append(OCRSpan(
-                        timestamp_seconds=evidence.timestamp_seconds,
-                        text=str(text).strip(),
-                        confidence=float(scores[index]) if index < len(scores) else 0.5,
-                        bbox_xyxy=[int(value) for value in box] if box is not None else None,
-                        engine=version,
-                        frame_index=evidence.frame_index,
-                    ))
-        else:
+    spans = []
+    if version == "paddleocr-3":
+        images = [image for _evidence, image in chosen]
+        batch_size = min(4, len(images))
+        try:
+            results = list(engine.predict(images, batch_size=batch_size))
+            if len(results) != len(chosen):
+                raise OCRError(
+                    f"PaddleOCR batch returned {len(results)} results for {len(chosen)} frames."
+                )
+        except TypeError:
+            # Older 3.x point releases may not expose batch_size as a keyword.
+            try:
+                results = list(engine.predict(images))
+                if len(results) != len(chosen):
+                    raise OCRError("PaddleOCR returned an unexpected batch result count.")
+            except Exception:
+                results = [engine.predict(image) for image in images]
+        except Exception as batch_error:
+            logger.warning(
+                "PaddleOCR batch inference failed; retrying frames individually: %s",
+                batch_error,
+            )
+            results = [engine.predict(image) for image in images]
+
+        for (evidence, _image), result in zip(chosen, results):
+            payload = _result_payload(result)
+            texts = payload.get("rec_texts", [])
+            scores = payload.get("rec_scores", [])
+            boxes = payload.get("rec_boxes", [])
+            for index, text in enumerate(texts):
+                if not str(text).strip():
+                    continue
+                box = boxes[index] if index < len(boxes) else None
+                spans.append(OCRSpan(
+                    timestamp_seconds=evidence.timestamp_seconds,
+                    text=str(text).strip(),
+                    confidence=float(scores[index]) if index < len(scores) else 0.5,
+                    bbox_xyxy=[int(value) for value in box] if box is not None else None,
+                    engine=version,
+                    frame_index=evidence.frame_index,
+                ))
+    else:
+        for evidence, image in chosen:
             results = engine.ocr(image, cls=True) or []
             for line in (results[0] if results else []):
                 box, content = line
@@ -297,4 +427,8 @@ def run_ocr(
                         engine=version,
                         frame_index=evidence.frame_index,
                     ))
+
+    if cache_hit:
+        logger.debug("Reused cached PaddleOCR model | device=%s | language=%s", actual_device, language)
     return _enrich_ocr_spans(spans, chosen, confidence_threshold), f"{version}-{actual_device}"
+
