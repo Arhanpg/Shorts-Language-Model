@@ -40,7 +40,7 @@ features_app = typer.Typer(
 )
 console = Console()
 _DEFAULT_DESTINATION_REPO = "Arhanpg/ShortsLM-Personal-Features"
-_DEFAULT_DESTINATION_PREFIX = "personal_pilot/features_v4_1_3"
+_DEFAULT_DESTINATION_PREFIX = "personal_pilot/features_v4_1_4"
 _FEATURE_SUFFIX = ".fe-v4.json"
 _YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _IG_ID_RE = re.compile(r"^[A-Za-z0-9_-]{5,32}$")
@@ -559,6 +559,7 @@ class GitHubFeaturePublisher:
             "personal_pilot/features_v4_1_1",
             "personal_pilot/features_v4_1_2",
             "personal_pilot/features_v4_1_3",
+            "personal_pilot/features_v4_1_4",
             self.prefix,
         ]
         for prefix in dict.fromkeys(prefixes):
@@ -607,8 +608,151 @@ def build_upload_files(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     files[remotes["tier_b"]] = tier_b
+    annotation = artifacts.get("vlm_annotation_template", {})
+    annotation_path = Path(annotation.get("path", ""))
+    if annotation_path.is_file():
+        remote_annotation = f"{base}.vlm-annotation.json"
+        if isinstance(safe_artifacts.get("vlm_annotation_template"), dict):
+            safe_artifacts["vlm_annotation_template"].pop("path", None)
+            safe_artifacts["vlm_annotation_template"]["remote_path"] = remote_annotation
+        files[remote_annotation] = annotation_path
     files[remotes["feature"]] = safe_feature
     return files
+
+
+def build_vlm_annotation_template(
+    record: dict[str, Any],
+) -> dict[str, Any]:
+    """Create an explicit, unlabeled VLM supervision contract from measured evidence."""
+    media = record.get("media", {})
+    source = media.get("source_metadata", {})
+    events = record.get("events", [])
+    event_refs = {
+        "transcript": [
+            event.get("event_id") for event in events
+            if event.get("event_type") == "speech_segment"
+        ],
+        "ocr": [
+            event.get("event_id") for event in events
+            if event.get("event_type") == "ocr_text_span"
+        ],
+        "visual": [
+            event.get("event_id") for event in events
+            if event.get("modality") == "visual"
+        ],
+        "audio": [
+            event.get("event_id") for event in events
+            if event.get("modality") == "audio"
+        ],
+    }
+    rights = record.get("rights", {})
+    training_allowed = rights.get("model_training_permitted") is True
+    return {
+        "schema_version": "shortslm.vlm-annotation.v1",
+        "clip": {
+            "platform": media.get("platform"),
+            "media_id": media.get("media_id"),
+            "media_sha256": media.get("sha256"),
+            "duration_ms": media.get("duration_ms"),
+            "source_url": source.get("canonical_url"),
+            "title": source.get("title"),
+            "description_or_caption": source.get("description"),
+            "creator": source.get("creator"),
+            "hashtags": source.get("hashtags", []),
+            "published_at": source.get("published_at"),
+            "metrics": source.get("platform_native_metrics", {}),
+            "metrics_observed_at": source.get("observed_at"),
+        },
+        "evidence": {
+            "feature_record_schema": record.get("schema_version"),
+            "event_references": event_refs,
+            "measured_features": record.get("features", {}),
+            "modality_status": record.get("modalities", {}),
+        },
+        "visual_assets": {
+            "status": "NOT_EXPORTED_BY_BASELINE",
+            "required_for_vision_language_finetuning": True,
+            "reason": (
+                "The baseline exports timestamped OCR and visual proxy evidence, "
+                "but does not retain frame images. A separate permission-gated "
+                "visual asset pack must be produced before VLM fine-tuning."
+            ),
+            "future_asset_reference_field": "frame_assets[].uri",
+            "frame_assets": [],
+        },
+        "annotation": {
+            "status": "UNLABELED",
+            "review_status": "NOT_REVIEWED",
+            "annotator_id": None,
+            "adjudicator_id": None,
+            "annotation_version": None,
+            "labels": None,
+        },
+        "target_fields": {
+            "opening_hook": {
+                "hook_window_s": [0.0, 3.0],
+                "verbal_hook": None,
+                "visual_hook": None,
+                "audio_hook": None,
+                "mechanisms": [],
+                "evidence_event_ids": [],
+            },
+            "script_and_delivery": {
+                "verbatim_transcript_reference": "evidence.event_references.transcript",
+                "script_summary": None,
+                "delivery_style": None,
+                "code_switching_notes": None,
+            },
+            "narrative_structure": {
+                "setup": None,
+                "context": None,
+                "tension_or_question": None,
+                "escalation": None,
+                "reveal_or_payoff": None,
+                "call_to_action": None,
+                "loop_or_rewatch_device": None,
+                "chronology": [],
+            },
+            "visual_storytelling": {
+                "shot_sequence": [],
+                "subject_actions": [],
+                "camera_or_editing_observations": [],
+                "on_screen_text_role": None,
+                "audio_visual_alignment": None,
+            },
+            "attention_and_engagement_hypotheses": {
+                "hypotheses": [],
+                "supporting_evidence_event_ids": [],
+                "alternative_explanations": [],
+                "causal_status": "HYPOTHESIS_NOT_ESTABLISHED",
+            },
+            "audience_and_topic": {
+                "topic": None,
+                "intended_audience_hypothesis": None,
+                "audience_label_confidence": None,
+            },
+        },
+        "training_eligibility": {
+            "permission_status": rights.get("status", "NOT_ASSESSED"),
+            "model_training_permitted": training_allowed,
+            "eligible_for_finetuning": False,
+            "blocking_reasons": [
+                reason for reason, blocked in [
+                    ("visual_frame_assets_not_exported", True),
+                    ("human_annotation_missing", True),
+                    ("model_training_permission_not_confirmed", not training_allowed),
+                ] if blocked
+            ],
+        },
+        "annotation_guidelines": [
+            "Separate observable facts from interpretation and causal hypotheses.",
+            "Every hook, story, and visual label must cite timestamped evidence.",
+            "Do not infer why a clip received views from view count alone.",
+            "Keep views and plays as distinct platform-native metrics.",
+            "Do not infer sensitive traits or identify people.",
+            "Do not use this template as a training label until human-reviewed.",
+        ],
+    }
 
 
 def detect_local_devices(
@@ -831,6 +975,7 @@ class LocalFeatureRunner:
                 "source": "discovered_urls_txt",
                 "download_mode": "repository_downloader",
                 "rights_status": "not_assessed",
+                "model_training_permitted": False,
             },
         )
         try:
@@ -868,6 +1013,70 @@ class LocalFeatureRunner:
             ocr_prefer_gpu=self.devices["ocr_prefer_gpu"],
             gpu_semaphore=self.gpu_semaphore,
         )
+
+        sidecar_path = media_path.with_suffix(".metadata.json")
+        acquisition_payload: dict[str, Any] = {}
+        if sidecar_path.is_file():
+            try:
+                acquisition_payload = json.loads(sidecar_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                record.setdefault("quality", {}).setdefault("warnings", []).append(
+                    f"Acquisition metadata sidecar could not be parsed: {type(exc).__name__}."
+                )
+        candidate_data = acquisition_payload.get("candidate", {})
+        platform_metadata = candidate_data.get("metadata", {}).get("platform_metadata", {})
+        source_metadata = {
+            "status": "PRESENT" if candidate_data else "UNAVAILABLE",
+            "platform": item.platform,
+            "media_id": item.media_id,
+            "canonical_url": candidate_data.get("canonical_url", item.url),
+            "title": candidate_data.get("title"),
+            "description": candidate_data.get("description"),
+            "creator": candidate_data.get("creator"),
+            "hashtags": candidate_data.get("hashtags", []),
+            "upload_date": candidate_data.get("upload_date"),
+            "published_at": candidate_data.get("upload_date"),
+            "view_count": candidate_data.get("view_count"),
+            "play_count": candidate_data.get("play_count"),
+            "metric_source": candidate_data.get("metric_source"),
+            "platform_native_metrics": {
+                "views": platform_metadata.get("view_count_exact_as_reported"),
+                "plays": platform_metadata.get("play_count_exact_as_reported"),
+                "likes": platform_metadata.get("like_count"),
+                "comments": platform_metadata.get("comment_count"),
+            },
+            "observed_at": acquisition_payload.get("downloaded_at"),
+            "acquisition": candidate_data.get("metadata", {}).get("acquisition", {}),
+            "rights_status": candidate_data.get("metadata", {}).get("rights_status", "NOT_ASSESSED"),
+            "model_training_permitted": candidate_data.get("metadata", {}).get(
+                "model_training_permitted", False
+            ),
+        }
+        record.setdefault("media", {})["source_metadata"] = source_metadata
+        record.setdefault("provenance", {})["acquisition"] = source_metadata["acquisition"]
+        record.setdefault("rights", {})["model_training_permitted"] = (
+            source_metadata["model_training_permitted"] is True
+        )
+
+        annotation_path = output_dir / f"{item.media_id}.vlm-annotation.json"
+        annotation = build_vlm_annotation_template(record)
+        annotation_path.write_text(
+            json.dumps(annotation, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        record.setdefault("artifacts", {})["vlm_annotation_template"] = {
+            "status": "UNLABELED_TEMPLATE",
+            "schema_version": annotation["schema_version"],
+            "path": str(annotation_path),
+        }
+
+        feature_path = Path(record["artifacts"]["feature_json_path"])
+        temporary_feature_path = feature_path.with_suffix(feature_path.suffix + ".tmp")
+        temporary_feature_path.write_text(
+            json.dumps(record, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        temporary_feature_path.replace(feature_path)
         return record, output_dir
 
     def run(self) -> dict[str, Any]:
@@ -1223,7 +1432,7 @@ def run_local_features(
     download_workers: int = typer.Option(4, "--download-workers", min=1, max=16),
     feature_workers: int = typer.Option(2, "--feature-workers", min=1, max=4),
     state_db: Path = typer.Option(Path(".shortslm/local_features_v4_1_3.sqlite3"), "--state-db"),
-    work_dir: Path = typer.Option(Path(".shortslm/local_feature_work"), "--work-dir"),
+    work_dir: Path = typer.Option(Path(".shortslm/local_feature_work_v4_1_4"), "--work-dir"),
     destination_repo: str = typer.Option(_DEFAULT_DESTINATION_REPO, "--destination-repo"),
     destination_branch: str = typer.Option("main", "--destination-branch"),
     destination_prefix: str = typer.Option(_DEFAULT_DESTINATION_PREFIX, "--destination-prefix"),
