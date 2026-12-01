@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import sys
+
+import pytest
 from types import ModuleType
 
 from shorts_intelligence.discovery.downloader import _download_with_ytdlp
@@ -82,3 +84,24 @@ def test_rate_limit_classifier_and_error_type_are_specific():
     assert _is_rate_limit_failure(RuntimeError("rate limit exceeded"))
     assert not _is_rate_limit_failure(RuntimeError("HTTP Error 403: Forbidden"))
     assert not _is_rate_limit_failure(RuntimeError("unsupported media format"))
+
+
+def test_youtube_429_is_promoted_to_platform_rate_limit(monkeypatch, tmp_path):
+    from shorts_intelligence.discovery import downloader
+
+    candidate = DiscoveredCandidate(
+        platform="youtube",
+        source_id="RateLimit01",
+        canonical_url="https://www.youtube.com/shorts/RateLimit01",
+        short_format_status="confirmed",
+    )
+
+    def fake_ytdlp(_candidate, _output_dir):
+        raise downloader.DownloadError(
+            "yt-dlp failed: HTTP Error 429: Too Many Requests"
+        )
+
+    monkeypatch.setattr(downloader, "_download_with_ytdlp", fake_ytdlp)
+
+    with pytest.raises(downloader.RateLimitError):
+        downloader.download_candidate(candidate, tmp_path)
