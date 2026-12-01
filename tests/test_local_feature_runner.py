@@ -263,6 +263,7 @@ def test_local_cli_feature_commands_are_registered():
     assert "--input-dir" in option_names
     assert "--limit" in option_names
     assert "--github-token" in option_names
+    assert "--github-token-prompt" in option_names
 
     destination_command = features_command.commands["check-destination"]
     destination_options = {
@@ -271,6 +272,7 @@ def test_local_cli_feature_commands_are_registered():
         for option in getattr(parameter, "opts", [])
     }
     assert "--github-token" in destination_options
+    assert "--github-token-prompt" in destination_options
 
 
 def test_explicit_github_token_overrides_environment(monkeypatch):
