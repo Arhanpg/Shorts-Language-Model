@@ -211,17 +211,27 @@ class LocalFeatureStore:
 
     def seed_remote_completed(self, item: URLItem) -> None:
         now = datetime.now(UTC).isoformat()
-        with self._lock, self._db:
-            self._db.execute(
-                """INSERT INTO feature_jobs(
-                    platform,media_id,canonical_url,status,created_at,updated_at,completed_at
-                ) VALUES(?,?,?,'completed',?,?,?)
-                ON CONFLICT(platform,media_id) DO UPDATE SET
-                    status='completed',
-                    updated_at=excluded.updated_at,
-                    completed_at=COALESCE(feature_jobs.completed_at,excluded.completed_at)""",
-                (item.platform, item.media_id, item.url, now, now, now),
-            )
+        old_output: str | None = None
+        with self._lock:
+            row = self._db.execute(
+                "SELECT status,local_output_dir FROM feature_jobs WHERE platform=? AND media_id=?",
+                (item.platform, item.media_id),
+            ).fetchone()
+            if row and row["status"] == "pending_publish":
+                old_output = row["local_output_dir"]
+            with self._db:
+                self._db.execute(
+                    """INSERT INTO feature_jobs(
+                        platform,media_id,canonical_url,status,created_at,updated_at,completed_at
+                    ) VALUES(?,?,?,'completed',?,?,?)
+                    ON CONFLICT(platform,media_id) DO UPDATE SET
+                        status='completed',files_json=NULL,local_output_dir=NULL,last_error=NULL,
+                        updated_at=excluded.updated_at,
+                        completed_at=COALESCE(feature_jobs.completed_at,excluded.completed_at)""",
+                    (item.platform, item.media_id, item.url, now, now, now),
+                )
+        if old_output:
+            shutil.rmtree(Path(old_output), ignore_errors=True)
 
     def queue(self, item: URLItem) -> None:
         now = datetime.now(UTC).isoformat()
@@ -383,27 +393,83 @@ class GitHubFeaturePublisher:
         raise RuntimeError(f"Could not safely update {path} after concurrent remote changes.")
 
     def publish(self, files: dict[str, Path], *, message_prefix: str) -> str | None:
-        """Upload Parquet, SFDL, then feature JSON (the completion sentinel) in order."""
-        ordered = sorted(
-            files,
-            key=lambda path: (
-                2 if path.endswith(_FEATURE_SUFFIX)
-                else 0 if path.endswith(".tier-a.parquet")
-                else 1,
-                path,
-            ),
-        )
-        if not ordered:
+        """Publish one clip's files in one atomic Git tree/commit/ref update."""
+        if not files:
             raise ValueError("No feature artifacts were provided.")
-        latest_commit: str | None = None
-        for index, remote_path in enumerate(ordered, start=1):
-            commit = self._put_one_file(
-                remote_path, Path(files[remote_path]),
-                f"{message_prefix} ({index}/{len(ordered)})",
+        entries = []
+        for remote_path, local_path in sorted(files.items()):
+            raw = Path(local_path).read_bytes()
+            if not raw:
+                raise RuntimeError(f"Refusing to upload an empty artifact: {local_path}")
+            blob = self._request(
+                "POST",
+                self._url("git/blobs"),
+                json={"content": base64.b64encode(raw).decode("ascii"), "encoding": "base64"},
             )
-            latest_commit = commit or latest_commit
-        return latest_commit
+            if blob.status_code != 201:
+                raise RuntimeError(
+                    f"Could not create Git blob for {remote_path} "
+                    f"(HTTP {blob.status_code}): {blob.text[:500]}"
+                )
+            entries.append({
+                "path": remote_path,
+                "mode": "100644",
+                "type": "blob",
+                "sha": blob.json()["sha"],
+            })
 
+        for attempt in range(3):
+            parent_sha = self.get_branch_head()
+            if not parent_sha:
+                raise RuntimeError(f"Destination branch {self.branch!r} disappeared.")
+            parent_response = self._request(
+                "GET", self._url(f"git/commits/{parent_sha}")
+            )
+            if parent_response.status_code != 200:
+                raise RuntimeError(
+                    f"Could not read destination parent commit (HTTP {parent_response.status_code})."
+                )
+            base_tree = parent_response.json()["tree"]["sha"]
+            tree_response = self._request(
+                "POST",
+                self._url("git/trees"),
+                json={"base_tree": base_tree, "tree": entries},
+            )
+            if tree_response.status_code != 201:
+                raise RuntimeError(
+                    f"Could not create feature tree (HTTP {tree_response.status_code}): "
+                    f"{tree_response.text[:500]}"
+                )
+            commit_response = self._request(
+                "POST",
+                self._url("git/commits"),
+                json={
+                    "message": message_prefix,
+                    "tree": tree_response.json()["sha"],
+                    "parents": [parent_sha],
+                },
+            )
+            if commit_response.status_code != 201:
+                raise RuntimeError(
+                    f"Could not create feature commit (HTTP {commit_response.status_code}): "
+                    f"{commit_response.text[:500]}"
+                )
+            commit_sha = str(commit_response.json()["sha"])
+            ref_response = self._request(
+                "PATCH",
+                self._url(f"git/refs/heads/{quote(self.branch, safe='/')}"),
+                json={"sha": commit_sha, "force": False},
+            )
+            if ref_response.status_code == 200:
+                return commit_sha
+            if ref_response.status_code not in {409, 422}:
+                raise RuntimeError(
+                    f"Could not advance destination branch (HTTP {ref_response.status_code}): "
+                    f"{ref_response.text[:500]}"
+                )
+            if attempt == 2:
+                raise RuntimeError("Destination branch moved repeatedly during publication.")
+        return None
     def list_existing_feature_ids(self) -> tuple[set[tuple[str, str]], bool, str]:
         """Seed a fresh local ledger from current remote feature JSON paths."""
         head = self.get_branch_head()
@@ -419,16 +485,22 @@ class GitHubFeaturePublisher:
         if tree_response.status_code != 200:
             raise RuntimeError(f"Could not inspect destination tree (HTTP {tree_response.status_code}).")
         payload = tree_response.json()
-        prefix = f"{self.prefix}/"
         existing: set[tuple[str, str]] = set()
+        # Seed deduplication from every historical v4 output version, not just
+        # the current v4.1.3 destination prefix. This prevents reprocessing the
+        # earlier Colab pilot and previously completed videos on a new laptop.
         for entry in payload.get("tree", []):
             path = entry.get("path", "")
-            if not path.startswith(prefix) or not path.endswith(_FEATURE_SUFFIX):
+            if not path.startswith("personal_pilot/features_v4") or not path.endswith(_FEATURE_SUFFIX):
                 continue
-            relative = path[len(prefix):].split("/")
-            if len(relative) != 2 or relative[0] not in {"youtube", "instagram"}:
+            relative = path[len("personal_pilot/"):].split("/")
+            if (
+                len(relative) != 3
+                or not relative[0].startswith("features_v4")
+                or relative[1] not in {"youtube", "instagram"}
+            ):
                 continue
-            existing.add((relative[0], relative[1][:-len(_FEATURE_SUFFIX)]))
+            existing.add((relative[1], relative[2][:-len(_FEATURE_SUFFIX)]))
         return existing, bool(payload.get("truncated")), head
 
     def has_feature(self, platform: str, media_id: str) -> bool:
