@@ -988,8 +988,8 @@ class LocalFeatureRunner:
                         self.store.clear_completed_output(item)
                     feature_values = record.get("features", {})
 
-                    def _value(name: str) -> Any:
-                        value = feature_values.get(name)
+                    def _value(name: str, values: dict[str, Any] = feature_values) -> Any:
+                        value = values.get(name)
                         return value.get("value") if isinstance(value, dict) else value
 
                     console.print(
