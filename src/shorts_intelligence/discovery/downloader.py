@@ -213,7 +213,14 @@ def download_candidate(
     output_dir = output_dir.expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     if candidate.platform == "youtube":
-        media_path = _download_with_ytdlp(candidate, output_dir)
+        try:
+            media_path = _download_with_ytdlp(candidate, output_dir)
+        except DownloadError as exc:
+            if _is_rate_limit_failure(exc):
+                raise RateLimitError(
+                    f"YouTube rate limit reached; pause this platform before retrying: {exc}"
+                ) from exc
+            raise
     else:
         try:
             media_path = _download_instagram(
@@ -248,6 +255,11 @@ def download_candidate(
                 try:
                     media_path = _download_gallery_dl(candidate, output_dir)
                 except (DownloadError, subprocess.TimeoutExpired) as gallery_error:
+                    if _is_rate_limit_failure(gallery_error):
+                        raise RateLimitError(
+                            "Instagram rate limit reached in gallery-dl; pause this platform: "
+                            f"{gallery_error}"
+                        ) from gallery_error
                     raise DownloadError(
                         "Instagram download attempts failed: "
                         f"Instaloader ({instaloader_error}); yt-dlp ({ytdlp_error}); "
