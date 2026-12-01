@@ -670,8 +670,9 @@ class LocalFeatureRunner:
         self.dry_run = dry_run
         self.store = LocalFeatureStore(self.state_db)
         self.devices = detect_local_devices(device, ocr_device)
-        self.publisher = None if dry_run else GitHubFeaturePublisher(
-            destination_repo, destination_branch, self.destination_prefix, token
+        self.publisher = (
+            GitHubFeaturePublisher(destination_repo, destination_branch, self.destination_prefix, token)
+            if token else None
         )
         self.gpu_semaphore = Semaphore(1)
         self.ledger = StageLedger(self.state_root / "fe_v4_stage_ledger.sqlite3")
@@ -823,7 +824,10 @@ class LocalFeatureRunner:
                     "deduplicate future runs on this laptop; this remote scan may not include "
                     "every old feature from a different machine.[/yellow]"
                 )
-            recovered, pending_failures = self._retry_pending_publications()
+            if self.dry_run:
+                recovered = pending_failures = 0
+            else:
+                recovered, pending_failures = self._retry_pending_publications()
         else:
             recovered = pending_failures = 0
 
@@ -1112,7 +1116,7 @@ def run_local_features(
         download_workers=download_workers, feature_workers=feature_workers,
         state_db=state_db, work_dir=work_dir,
         destination_repo=destination_repo, destination_branch=destination_branch,
-        destination_prefix=destination_prefix, token=token or "dry-run-token",
+        destination_prefix=destination_prefix, token=token or "",
         asr_model=asr_model, device=device,
         asr_timeout_seconds=asr_timeout_seconds, cpu_threads=cpu_threads,
         max_duration_seconds=max_duration_seconds, max_file_size_mb=max_file_size_mb,
