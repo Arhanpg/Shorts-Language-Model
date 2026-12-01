@@ -1364,7 +1364,8 @@ class LocalFeatureRunner:
         elapsed = time.monotonic() - started
         report = {
             "schema_version": "shortslm.local-feature-run.v1",
-            "pipeline_version": "4.1.3",
+            "runner_version": "4.1.4",
+            "feature_engine_version": "4.1.3",
             "input_dir": str(self.input_dir.resolve()),
             "destination_repo": self.publisher.repository,
             "destination_branch": self.publisher.branch,
