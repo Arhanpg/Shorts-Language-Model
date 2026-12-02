@@ -1620,6 +1620,12 @@ def _select_accessible_github_token(
             publisher = GitHubFeaturePublisher(
                 destination_repo, destination_branch, destination_prefix, token
             )
+            branch_head = publisher.get_branch_head()
+            if not branch_head:
+                raise RuntimeError(
+                    f"Credential can access {destination_repo}, but branch "
+                    f"{destination_branch!r} does not exist or is not readable."
+                )
             console.print(f"[dim]GitHub credential accepted: {label}[/dim]")
             return token, publisher, label
         except (ValueError, RuntimeError, requests.RequestException) as exc:
