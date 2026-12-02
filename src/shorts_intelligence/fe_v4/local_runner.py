@@ -1352,6 +1352,7 @@ class LocalFeatureRunner:
             if (
                 remote_tree_truncated
                 and self.publisher is not None
+                and not self.reprocess_completed
                 and len(selected) < self.limit
                 and self.publisher.has_feature(item.platform, item.media_id)
             ):
