@@ -326,7 +326,12 @@ def extract_v4(
                 "note": f"{type(exc).__name__}: {exc}",
             }
 
-    visual_config = {"sample_fps": 1.0, "max_frames": 48}
+    visual_config = {
+        "sample_fps": 2.0,
+        "max_frames": 96,
+        "motion_method": "farneback-96x54",
+        "revision": "4.1.4",
+    }
     audio_config = {
         "audio_analysis": enable_audio_analysis,
         "extractor": "shared-ffmpeg-16k-plus-librosa",
@@ -334,6 +339,7 @@ def extract_v4(
     }
     asr_config = {
         "enabled": enable_asr,
+        "persistent_worker": persistent_asr_worker,
         "model": asr_model,
         "device": asr_device,
         "compute_type": asr_compute_type,
@@ -368,7 +374,9 @@ def extract_v4(
                 run_stage,
                 "visual_probe",
                 visual_config,
-                lambda: probe_visual(path, meta["duration_s"]),
+                lambda: probe_visual(
+                    path, meta["duration_s"], sample_fps=2.0, max_frames=96
+                ),
             )
             audio_future = stage_pool.submit(
                 run_optional_stage,
@@ -602,6 +610,42 @@ def extract_v4(
             None,
             "ratio",
             note="Image edge density is not text area or OCR.",
+        ),
+        "motion_mean_proxy": FeatureValue(
+            visual.get("motion_mean"),
+            None,
+            "pixels/sample",
+            note="Median dense optical-flow magnitude between sampled frames; not an action label.",
+        ),
+        "motion_variance_proxy": FeatureValue(
+            visual.get("motion_variance"),
+            None,
+            "pixels_squared/sample",
+            note="Variance of optical-flow magnitude; not calibrated physical movement.",
+        ),
+        "motion_p95_proxy": FeatureValue(
+            visual.get("motion_p95"),
+            None,
+            "pixels/sample",
+            note="95th percentile optical-flow magnitude; not an action label.",
+        ),
+        "frame_sharpness_mean": FeatureValue(
+            visual.get("mean_sharpness_laplacian_variance"),
+            None,
+            "laplacian_variance",
+            note="Frame-level focus/edge-sharpness proxy; content and resolution dependent.",
+        ),
+        "frame_luminance_mean": FeatureValue(
+            visual.get("mean_luminance"),
+            None,
+            "ratio",
+            note="Mean normalized grayscale luminance across sampled frames.",
+        ),
+        "frame_contrast_mean": FeatureValue(
+            visual.get("mean_contrast_std"),
+            None,
+            "ratio",
+            note="Mean normalized grayscale standard deviation across sampled frames.",
         ),
         "hook_first_cut_s": FeatureValue(hook.get("first_cut_s"), None, "s"),
         "hook_cuts_0_3s": FeatureValue(hook.get("cuts_0_3s"), None, "count"),
