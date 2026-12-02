@@ -970,7 +970,19 @@ def _recover_local_output_backups(output_root: Path) -> int:
             continue
         output_dir = backup_dir.with_name(name[1:-len(suffix)])
         try:
-            if output_dir.exists() and (output_dir / "local-run-manifest.json").is_file():
+            manifest_path = output_dir / "local-run-manifest.json"
+            complete_manifest = False
+            if output_dir.exists() and manifest_path.is_file():
+                try:
+                    manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    complete_manifest = (
+                        isinstance(manifest_data, dict)
+                        and manifest_data.get("schema_version") == "shortslm.local-feature-manifest.v1"
+                    )
+                except (OSError, ValueError):
+                    complete_manifest = False
+
+            if complete_manifest:
                 if not _remove_local_tree(backup_dir):
                     console.print(
                         f"[yellow]Could not remove previous feature backup yet:[/yellow] {backup_dir}"
