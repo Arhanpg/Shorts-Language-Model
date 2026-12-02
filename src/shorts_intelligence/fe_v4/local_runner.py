@@ -928,10 +928,10 @@ class LocalFeatureRunner:
         download_workers: int, feature_workers: int,
         state_db: Path, work_dir: Path, destination_repo: str,
         destination_branch: str, destination_prefix: str, token: str,
-        local_only: bool = False, output_dir: Path | None = None,
         asr_model: str, device: str, asr_timeout_seconds: int,
         cpu_threads: int, max_duration_seconds: float, max_file_size_mb: int,
-        ocr_max_frames: int, ocr_device: str = "auto",
+        ocr_max_frames: int, local_only: bool = False,
+        output_dir: Path | None = None, ocr_device: str = "auto",
         retry_failed: bool = False,
         instagram_session_username: str | None = None,
         instagram_session_file: Path | None = None, dry_run: bool = False,
@@ -1471,9 +1471,8 @@ class LocalFeatureRunner:
                     shutil.rmtree(download_dir, ignore_errors=True)
                     # A failed extraction is not a pending upload: discard every
                     # partial per-video artifact so limited laptop storage is reclaimed.
-                    partial_output_dir = (
-                        self.work_dir / "features" / item.platform / item.media_id
-                    )
+                    partial_root = self.output_dir if self.local_only else self.work_dir / "features"
+                    partial_output_dir = partial_root / item.platform / item.media_id
                     shutil.rmtree(partial_output_dir, ignore_errors=True)
 
         try:
