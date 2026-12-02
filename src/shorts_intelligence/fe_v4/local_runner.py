@@ -958,6 +958,28 @@ def _backup_local_output(output_dir: Path) -> Path | None:
     return backup_dir
 
 
+def _recover_local_output_backups(output_root: Path) -> int:
+    """Restore a previous bundle if a process exited before replacement finished."""
+    if not output_root.exists():
+        return 0
+    recovered = 0
+    for backup_dir in output_root.glob("*/.*.reprocess-backup"):
+        name = backup_dir.name
+        suffix = ".reprocess-backup"
+        if not name.startswith(".") or not name.endswith(suffix):
+            continue
+        output_dir = backup_dir.with_name(name[1:-len(suffix)])
+        try:
+            if output_dir.exists():
+                _remove_local_tree(backup_dir)
+            else:
+                backup_dir.replace(output_dir)
+                recovered += 1
+        except OSError:
+            logger.warning("Could not recover interrupted local feature backup: %s", backup_dir)
+    return recovered
+
+
 def _restore_local_output(output_dir: Path, backup_dir: Path | None) -> None:
     if backup_dir is None or not backup_dir.exists():
         return
@@ -1336,6 +1358,13 @@ class LocalFeatureRunner:
         return record, output_dir
 
     def run(self) -> dict[str, Any]:
+        if self.local_only:
+            recovered_backups = _recover_local_output_backups(self.output_dir)
+            if recovered_backups:
+                console.print(
+                    f"[yellow]Restored {recovered_backups:,} previous feature bundle(s) "
+                    "after an interrupted reprocessing run.[/yellow]"
+                )
         cleaned_after_prior_run = 0 if self.local_only else self._cleanup_completed_outputs()
         if cleaned_after_prior_run:
             console.print(
