@@ -112,6 +112,8 @@ def test_build_upload_files_removes_local_absolute_paths(tmp_path):
         feature_remote,
         "personal_pilot/features_v4_1_3/instagram/IG000001.sfdl.json",
         "personal_pilot/features_v4_1_3/instagram/IG000001.tier-a.parquet",
+        "personal_pilot/features_v4_1_3/instagram/IG000001.training-manifest.json",
+        "personal_pilot/features_v4_1_3/instagram/IG000001.training-vlm.jsonl",
     }
     assert "path" not in payload["artifacts"]["tier_a"]
     assert "path" not in payload["artifacts"]["tier_b"]
@@ -309,6 +311,8 @@ def test_publisher_explains_private_repository_404_without_downloads():
             self.calls.append((method, url, kwargs))
             if method == "GET" and url.endswith("/repos/Arhanpg/ShortsLM-Personal-Features/"):
                 return FakeResponse(404, {"message": "Not Found"})
+            if method == "GET" and url.endswith("/user"):
+                return FakeResponse(200, {"login": "Arhanpg"})
             raise AssertionError("Validation must stop before branch access.")
 
     try:
