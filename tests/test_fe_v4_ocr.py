@@ -65,7 +65,7 @@ def test_extract_ocr_features_samples_frames_and_aggregates(monkeypatch, tmp_pat
     assert len(captured["frames"]) == 4
     assert any("hook_window" in frame[0].reason for frame in captured["frames"])
     assert captured["kwargs"]["language"] == "hi"
-    assert captured["kwargs"]["ocr_version"] == "PP-OCRv6_small"
+    assert captured["kwargs"]["ocr_version"] == "PP-OCRv5_devanagari"
     assert result["status"] == "complete"
     assert result["accepted_count"] == 1
     assert result["track_count"] == 1
@@ -73,16 +73,14 @@ def test_extract_ocr_features_samples_frames_and_aggregates(monkeypatch, tmp_pat
     assert result["bbox_area_ratio"] > 0
 
 
-def test_unknown_ocr_language_uses_shared_small_multilingual_profile():
+
+def test_unknown_ocr_language_is_marked_unsupported():
     language, version, note = ocr_module.resolve_ocr_language("Gujarati")
     assert language is None
-    assert version == "PP-OCRv6_small"
+    assert version == "UNSUPPORTED"
     assert "Gujarati" in note
-    assert "no language-specific OCR route" in note
-    assert "shared PP-OCRv6 small multilingual recognizer" in note
-    assert "Visible-text script coverage is not guaranteed" in note
-    assert "English fallback" not in note
-
+    assert "no verified scene-text recognizer" in note
+    assert "OCR was not run" in note
 
 def test_missing_ocr_language_uses_shared_small_multilingual_profile():
     language, version, note = ocr_module.resolve_ocr_language(None)
@@ -93,19 +91,19 @@ def test_missing_ocr_language_uses_shared_small_multilingual_profile():
     assert "Review visible text" in note
 
 
-def test_thai_ocr_language_uses_shared_small_profile():
+
+def test_thai_ocr_language_uses_thai_specific_profile():
     language, version, note = ocr_module.resolve_ocr_language("th")
     assert language == "th"
-    assert version == "PP-OCRv6_small"
+    assert version == "PP-OCRv5_thai"
     assert note is None
 
 
-def test_thai_locale_ocr_language_uses_shared_small_profile():
+def test_thai_locale_ocr_language_uses_thai_specific_profile():
     language, version, note = ocr_module.resolve_ocr_language("th-TH")
     assert language == "th"
-    assert version == "PP-OCRv6_small"
+    assert version == "PP-OCRv5_thai"
     assert note is None
-
 
 def test_ocr_sampler_uses_ffmpeg_when_opencv_cannot_decode(monkeypatch, tmp_path):
     from types import SimpleNamespace
@@ -141,6 +139,49 @@ def test_ocr_sampler_uses_ffmpeg_when_opencv_cannot_decode(monkeypatch, tmp_path
     assert len(calls) == 2
     assert all("ffmpeg_decode_fallback" in frame.reason for frame, _image in frames)
 
+
+
+
+def test_supported_indian_languages_get_explicit_recognizers_and_others_are_blocked():
+    expected = {
+        "Hindi": ("hi", "PP-OCRv5_devanagari"),
+        "Marathi": ("mr", "PP-OCRv5_devanagari"),
+        "Tamil": ("ta", "PP-OCRv5_tamil"),
+        "Telugu": ("te", "PP-OCRv5_telugu"),
+        "Kannada": ("kn", "PP-OCRv3_kannada_review_required"),
+        "Urdu": ("ur", "PP-OCRv5_arabic"),
+    }
+    for source_language, expected_route in expected.items():
+        language, version, note = ocr_module.resolve_ocr_language(source_language)
+        assert (language, version) == expected_route
+        assert note is None or source_language == "Kannada"
+
+    for source_language in ("Assamese", "Bengali", "Gujarati", "Malayalam", "Odia", "Punjabi"):
+        language, version, note = ocr_module.resolve_ocr_language(source_language)
+        assert language is None
+        assert version == "UNSUPPORTED"
+        assert "OCR was not run" in note
+
+
+def test_unsupported_script_skips_ocr_inference_and_is_not_a_zero_text_success(
+    monkeypatch, tmp_path
+):
+    capture = FakeCapture("sample.mp4")
+    monkeypatch.setattr(ocr_module.cv2, "VideoCapture", lambda _path: capture)
+
+    def forbidden_run_ocr(*_args, **_kwargs):
+        raise AssertionError("Unsupported script must not use a different recognizer.")
+
+    monkeypatch.setattr(ocr_module, "run_ocr", forbidden_run_ocr)
+    result = ocr_module.extract_ocr_features(
+        tmp_path / "sample.mp4", 8.0, max_frames=4, source_language="Gujarati"
+    )
+
+    assert result["status"] == "unavailable"
+    assert result["engine"] == "not-run-unsupported-language"
+    assert result["ocr_version"] == "UNSUPPORTED"
+    assert result["spans"] == []
+    assert "no verified scene-text recognizer" in result["note"]
 
 
 def test_portuguese_ocr_uses_shared_small_profile():
