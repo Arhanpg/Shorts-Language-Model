@@ -1612,7 +1612,7 @@ def _select_accessible_github_token(
     destination_repo: str,
     destination_branch: str,
     destination_prefix: str,
-) -> tuple[str, GitHubFeaturePublisher]:
+ ) -> tuple[str, GitHubFeaturePublisher, str]:
     """Try each credential against the real destination and return the first working one."""
     failures: list[str] = []
     for label, token in candidates:
@@ -1620,7 +1620,8 @@ def _select_accessible_github_token(
             publisher = GitHubFeaturePublisher(
                 destination_repo, destination_branch, destination_prefix, token
             )
-            return token, publisher
+            console.print(f"[dim]GitHub credential accepted: {label}[/dim]")
+            return token, publisher, label
         except (ValueError, RuntimeError, requests.RequestException) as exc:
             # Error text contains API diagnostics only; never include token material.
             failures.append(f"{label}: {exc}")
@@ -1670,7 +1671,7 @@ def check_feature_destination(
             raise RuntimeError(
                 "No GitHub token found. Configure the two token variables in the project-root .env."
             )
-        token, publisher = _select_accessible_github_token(
+        token, publisher, _credential_label = _select_accessible_github_token(
             candidates, destination_repo, destination_branch, destination_prefix
         )
         head = publisher.get_branch_head()
@@ -1738,7 +1739,7 @@ def run_local_features(
             use_github_cli=github_token_gh_cli,
         )
         if not dry_run:
-            token, _validated_publisher = _select_accessible_github_token(
+            token, _validated_publisher, _credential_label = _select_accessible_github_token(
                 candidates, destination_repo, destination_branch, destination_prefix
             )
         else:
