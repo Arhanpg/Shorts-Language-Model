@@ -13,11 +13,12 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from collections import defaultdict, deque
 from collections.abc import Iterable
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Semaphore, Thread
@@ -187,9 +188,17 @@ class LocalFeatureStore:
                 attempts INTEGER NOT NULL DEFAULT 0, media_sha256 TEXT,
                 commit_sha TEXT, local_output_dir TEXT, files_json TEXT,
                 last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-                completed_at TEXT, PRIMARY KEY(platform,media_id)
+                completed_at TEXT, lease_owner TEXT, lease_expires_at TEXT,
+                PRIMARY KEY(platform,media_id)
             )"""
         )
+        columns = {
+            str(row[1]) for row in self._db.execute("PRAGMA table_info(feature_jobs)").fetchall()
+        }
+        if "lease_owner" not in columns:
+            self._db.execute("ALTER TABLE feature_jobs ADD COLUMN lease_owner TEXT")
+        if "lease_expires_at" not in columns:
+            self._db.execute("ALTER TABLE feature_jobs ADD COLUMN lease_expires_at TEXT")
         self._db.execute(
             "CREATE INDEX IF NOT EXISTS idx_feature_jobs_status ON feature_jobs(status)"
         )
@@ -201,6 +210,193 @@ class LocalFeatureStore:
     def close(self) -> None:
         with self._lock:
             self._db.close()
+
+    def import_legacy_database(self, legacy_path: Path) -> int:
+        """Merge a previous feature-output ledger into the project-local ledger once."""
+        legacy_path = legacy_path.expanduser().resolve()
+        if not legacy_path.is_file() or legacy_path == self.path:
+            return 0
+        marker = f"migration:{legacy_path}"
+        if self.get_meta(marker) == "complete":
+            return 0
+        source = sqlite3.connect(f"file:{legacy_path.as_posix()}?mode=ro", uri=True, timeout=15)
+        source.row_factory = sqlite3.Row
+        migrated = 0
+        try:
+            tables = {
+                str(row[0]) for row in source.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            if "feature_jobs" not in tables:
+                self.set_meta(marker, "complete")
+                return 0
+            old_rows = source.execute("SELECT * FROM feature_jobs").fetchall()
+            now = datetime.now(UTC).isoformat()
+            with self._lock:
+                self._db.execute("BEGIN IMMEDIATE")
+                try:
+                    for row in old_rows:
+                        data = dict(row)
+                        platform = str(data.get("platform") or "")
+                        media_id = str(data.get("media_id") or "")
+                        if not platform or not media_id:
+                            continue
+                        old_status = str(data.get("status") or "deferred")
+                        # In-flight states belong to a process that used the old
+                        # database. Requeue them; they are not completed evidence.
+                        status = "deferred" if old_status in {
+                            "queued", "downloading", "extracting"
+                        } else old_status
+                        existing = self._db.execute(
+                            "SELECT status FROM feature_jobs WHERE platform=? AND media_id=?",
+                            (platform, media_id),
+                        ).fetchone()
+                        if existing and existing["status"] == "completed":
+                            continue
+                        if existing and status != "completed":
+                            continue
+                        self._db.execute(
+                            """INSERT INTO feature_jobs(
+                                platform,media_id,canonical_url,status,attempts,media_sha256,
+                                commit_sha,local_output_dir,files_json,last_error,created_at,
+                                updated_at,completed_at,lease_owner,lease_expires_at
+                            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL)
+                            ON CONFLICT(platform,media_id) DO UPDATE SET
+                                canonical_url=excluded.canonical_url,
+                                status=excluded.status,
+                                attempts=MAX(feature_jobs.attempts,excluded.attempts),
+                                media_sha256=COALESCE(excluded.media_sha256,feature_jobs.media_sha256),
+                                commit_sha=COALESCE(excluded.commit_sha,feature_jobs.commit_sha),
+                                local_output_dir=COALESCE(excluded.local_output_dir,feature_jobs.local_output_dir),
+                                files_json=CASE WHEN excluded.status='pending_publish'
+                                    THEN excluded.files_json ELSE feature_jobs.files_json END,
+                                last_error=excluded.last_error,
+                                updated_at=excluded.updated_at,
+                                completed_at=COALESCE(feature_jobs.completed_at,excluded.completed_at),
+                                lease_owner=NULL,lease_expires_at=NULL""",
+                            (
+                                platform, media_id, str(data.get("canonical_url") or ""),
+                                status, int(data.get("attempts") or 0),
+                                data.get("media_sha256"), data.get("commit_sha"),
+                                data.get("local_output_dir"), data.get("files_json"),
+                                ("Recovered an in-flight item from the legacy ledger; eligible for retry."
+                                 if old_status in {"queued", "downloading", "extracting"}
+                                 else data.get("last_error")),
+                                str(data.get("created_at") or now), now,
+                                data.get("completed_at") or (now if status == "completed" else None),
+                            ),
+                        )
+                        migrated += 1
+                    if "feature_meta" in tables:
+                        for meta_row in source.execute("SELECT key,value FROM feature_meta").fetchall():
+                            self._db.execute(
+                                "INSERT OR IGNORE INTO feature_meta(key,value) VALUES(?,?)",
+                                (str(meta_row[0]), str(meta_row[1])),
+                            )
+                    self._db.execute(
+                        "INSERT INTO feature_meta(key,value) VALUES(?,?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (marker, "complete"),
+                    )
+                    self._db.commit()
+                except Exception:
+                    self._db.rollback()
+                    raise
+        finally:
+            source.close()
+        return migrated
+
+    def claim_batch(
+        self,
+        inventory: list[URLItem],
+        *,
+        limit: int,
+        lease_owner: str,
+        retry_failed: bool,
+        lease_seconds: int = 120,
+    ) -> tuple[list[URLItem], dict[str, int]]:
+        """Atomically reserve only unseen/retryable IDs; completed IDs are immutable skips."""
+        now = datetime.now(UTC)
+        now_iso = now.isoformat()
+        expires = (now + timedelta(seconds=lease_seconds)).isoformat()
+        selected: list[URLItem] = []
+        stats = {"completed": 0, "failed": 0, "active": 0, "claimed": 0}
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._db.execute(
+                    """SELECT platform,media_id,status,lease_expires_at
+                    FROM feature_jobs"""
+                ).fetchall()
+                states = {
+                    (str(row["platform"]), str(row["media_id"])): row
+                    for row in rows
+                }
+                for item in inventory:
+                    current = states.get(item.key)
+                    if current is not None:
+                        status = str(current["status"])
+                        if status == "completed":
+                            stats["completed"] += 1
+                            continue
+                        if status == "pending_publish":
+                            stats["active"] += 1
+                            continue
+                        if status == "failed" and not retry_failed:
+                            stats["failed"] += 1
+                            continue
+                        if status in {"queued", "downloading", "extracting"}:
+                            lease_until = str(current["lease_expires_at"] or "")
+                            if lease_until and lease_until > now_iso:
+                                stats["active"] += 1
+                                continue
+                    self._db.execute(
+                        """INSERT INTO feature_jobs(
+                            platform,media_id,canonical_url,status,attempts,created_at,
+                            updated_at,lease_owner,lease_expires_at
+                        ) VALUES(?,?,?,'queued',1,?,?,?,?)
+                        ON CONFLICT(platform,media_id) DO UPDATE SET
+                            canonical_url=excluded.canonical_url,
+                            status='queued',
+                            attempts=feature_jobs.attempts+1,
+                            last_error=NULL,
+                            updated_at=excluded.updated_at,
+                            lease_owner=excluded.lease_owner,
+                            lease_expires_at=excluded.lease_expires_at""",
+                        (item.platform,item.media_id,item.url,now_iso,now_iso,lease_owner,expires),
+                    )
+                    selected.append(item)
+                    if len(selected) >= limit:
+                        break
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+        stats["claimed"] = len(selected)
+        return selected, stats
+
+    def heartbeat_claims(self, lease_owner: str, lease_seconds: int = 120) -> int:
+        now = datetime.now(UTC)
+        with self._lock, self._db:
+            cursor = self._db.execute(
+                """UPDATE feature_jobs SET lease_expires_at=?,updated_at=?
+                WHERE lease_owner=? AND status IN ('queued','downloading','extracting')""",
+                ((now + timedelta(seconds=lease_seconds)).isoformat(), now.isoformat(), lease_owner),
+            )
+            return int(cursor.rowcount)
+
+    def release_claims(self, lease_owner: str) -> int:
+        now = datetime.now(UTC).isoformat()
+        with self._lock, self._db:
+            cursor = self._db.execute(
+                """UPDATE feature_jobs SET status='deferred',
+                    last_error='Released unfinished claim at the end of the run.',
+                    lease_owner=NULL,lease_expires_at=NULL,updated_at=?
+                WHERE lease_owner=? AND status IN ('queued','downloading','extracting')""",
+                (now, lease_owner),
+            )
+            return int(cursor.rowcount)
 
     def get_meta(self, key: str) -> str | None:
         with self._lock:
@@ -263,9 +459,13 @@ class LocalFeatureStore:
         now = datetime.now(UTC).isoformat()
         with self._lock, self._db:
             self._db.execute(
-                """UPDATE feature_jobs SET status=?,last_error=?,updated_at=?
+                """UPDATE feature_jobs SET status=?,last_error=?,updated_at=?,
+                    lease_owner=CASE WHEN ? IN ('queued','downloading','extracting')
+                        THEN lease_owner ELSE NULL END,
+                    lease_expires_at=CASE WHEN ? IN ('queued','downloading','extracting')
+                        THEN lease_expires_at ELSE NULL END
                 WHERE platform=? AND media_id=?""",
-                (status, error, now, item.platform, item.media_id),
+                (status,error,now,status,status,item.platform,item.media_id),
             )
 
     def set_pending_publish(
@@ -293,7 +493,8 @@ class LocalFeatureStore:
             self._db.execute(
                 """UPDATE feature_jobs SET status='completed',commit_sha=?,
                     files_json=NULL,last_error=NULL,
-                    updated_at=?,completed_at=? WHERE platform=? AND media_id=?""",
+                    updated_at=?,completed_at=?,lease_owner=NULL,lease_expires_at=NULL
+                WHERE platform=? AND media_id=?""",
                 (commit_sha, now, now, item.platform, item.media_id),
             )
 
@@ -304,7 +505,8 @@ class LocalFeatureStore:
             self._db.execute(
                 """UPDATE feature_jobs SET status='completed',commit_sha=NULL,
                     local_output_dir=?,files_json=NULL,last_error=NULL,
-                    updated_at=?,completed_at=? WHERE platform=? AND media_id=?""",
+                    updated_at=?,completed_at=?,lease_owner=NULL,lease_expires_at=NULL
+                    WHERE platform=? AND media_id=?""",
                 (str(output_dir.resolve()), now, now, item.platform, item.media_id),
             )
 
