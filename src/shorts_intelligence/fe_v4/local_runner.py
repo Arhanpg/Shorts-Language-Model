@@ -927,6 +927,22 @@ def _append_jsonl(path: Path, payload: dict[str, Any]) -> None:
         os.fsync(stream.fileno())
 
 
+def _should_process_item(
+    item_status: str | None,
+    *,
+    retry_failed: bool,
+    reprocess_completed: bool,
+    pending_publish: bool,
+) -> bool:
+    if pending_publish or item_status == "pending_publish":
+        return False
+    if item_status == "completed" and not reprocess_completed:
+        return False
+    if item_status == "failed" and not retry_failed:
+        return False
+    return True
+
+
 def _copy_local_artifacts(
     files: dict[str, Path],
     output_dir: Path,
@@ -968,6 +984,7 @@ class LocalFeatureRunner:
         ocr_max_frames: int, local_only: bool = False,
         output_dir: Path | None = None, ocr_device: str = "auto",
         retry_failed: bool = False,
+        reprocess_completed: bool = False,
         instagram_session_username: str | None = None,
         instagram_session_file: Path | None = None, dry_run: bool = False,
     ):
@@ -998,6 +1015,7 @@ class LocalFeatureRunner:
         self.max_file_size_mb = max_file_size_mb
         self.ocr_max_frames = ocr_max_frames
         self.retry_failed = retry_failed
+        self.reprocess_completed = reprocess_completed
         self.instagram_session_username = instagram_session_username
         self.instagram_session_file = instagram_session_file
         self.dry_run = dry_run
@@ -1309,7 +1327,10 @@ class LocalFeatureRunner:
             recovered = pending_failures = 0
 
         current_states = self.store.states()
-        skipped_completed = sum(1 for item in inventory if current_states.get(item.key) == "completed")
+        skipped_completed = sum(
+            1 for item in inventory
+            if current_states.get(item.key) == "completed" and not self.reprocess_completed
+        )
         skipped_failed = sum(
             1 for item in inventory
             if current_states.get(item.key) == "failed" and not self.retry_failed
@@ -1321,9 +1342,12 @@ class LocalFeatureRunner:
         selected: list[URLItem] = []
         for item in inventory:
             item_status = current_states.get(item.key)
-            if item_status == "completed" or item.key in pending_keys:
-                continue
-            if item_status == "failed" and not self.retry_failed:
+            if not _should_process_item(
+                item_status,
+                retry_failed=self.retry_failed,
+                reprocess_completed=self.reprocess_completed,
+                pending_publish=item.key in pending_keys,
+            ):
                 continue
             if (
                 remote_tree_truncated
@@ -1596,6 +1620,7 @@ class LocalFeatureRunner:
             "input_dir": str(self.input_dir.resolve()),
             "mode": "local_only" if self.local_only else "github_publish",
             "output_directory": str(self.output_dir) if self.local_only else None,
+            "reprocess_completed": self.reprocess_completed,
             "destination_repo": self.publisher.repository if self.publisher else None,
             "destination_branch": self.publisher.branch if self.publisher else None,
             "destination_prefix": self.destination_prefix if self.publisher else None,
@@ -1890,6 +1915,10 @@ def run_local_features(
         False, "--retry-failed",
         help="Include URLs previously marked failed in the next batch.",
     ),
+    reprocess_completed: bool = typer.Option(
+        False, "--reprocess-completed",
+        help="Re-download and rebuild feature outputs for URLs already marked completed.",
+    ),
     dry_run: bool = typer.Option(False, "--dry-run"),
 ) -> None:
     """Process the next N unique URLs, saving locally or publishing when explicitly configured."""
@@ -1934,6 +1963,7 @@ def run_local_features(
             ocr_max_frames=ocr_max_frames,
             ocr_device=ocr_device,
             retry_failed=retry_failed,
+            reprocess_completed=reprocess_completed,
             instagram_session_username=instagram_session_username,
             instagram_session_file=instagram_session_file, dry_run=dry_run,
         )
