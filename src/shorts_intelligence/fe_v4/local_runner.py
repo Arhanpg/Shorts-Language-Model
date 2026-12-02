@@ -1872,6 +1872,7 @@ class LocalFeatureRunner:
         pending: dict[Future[tuple[dict[str, Any], Path]], tuple[URLItem, Path]] = {}
         download_finished = False
         completed_this_run = recovered
+        rebuilt_this_run = 0
         failures = pending_failures
         deferred_downloads = 0
         uploaded_bytes = 0
@@ -1879,7 +1880,7 @@ class LocalFeatureRunner:
         last_heartbeat = started
 
         def handle_finished(done_futures: Iterable[Future[tuple[dict[str, Any], Path]]]) -> None:
-            nonlocal completed_this_run, failures, uploaded_bytes
+            nonlocal completed_this_run, rebuilt_this_run, failures, uploaded_bytes
             for future in done_futures:
                 item, download_dir = pending.pop(future)
                 try:
@@ -1945,6 +1946,8 @@ class LocalFeatureRunner:
                             f"| output={output_dir}"
                         )
                         completed_this_run += 1
+                        if self.rebuild_completed:
+                            rebuilt_this_run += 1
                         continue
                     self.store.set_pending_publish(item, str(record["media"]["sha256"]), output_dir, files)
                     try:
@@ -2147,7 +2150,11 @@ class LocalFeatureRunner:
             },
             "elapsed_seconds": round(elapsed, 2),
             "new_videos_published": 0 if self.local_only else max(0, completed_this_run - recovered),
-            "new_videos_saved_locally": max(0, completed_this_run - recovered) if self.local_only else 0,
+            "new_videos_saved_locally": (
+                max(0, completed_this_run - recovered - rebuilt_this_run)
+                if self.local_only and not self.rebuild_completed else 0
+            ),
+            "rebuilt_videos_saved_locally": rebuilt_this_run,
             "videos_per_hour": round(max(0, completed_this_run - recovered) / (elapsed / 3600), 2) if elapsed > 0 else 0.0,
             "average_seconds_per_selected_video": round(elapsed / max(1, len(selected)), 2),
             "uploaded_artifact_bytes": uploaded_bytes,
