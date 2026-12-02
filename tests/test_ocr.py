@@ -123,13 +123,66 @@ def test_paddleocr_v3_batches_frames_and_reuses_engine(monkeypatch):
             frames,
             max_frames=2,
             prefer_gpu=False,
-            language="en" if not prediction_batches else "hi",
+            language="en",
         )
         assert len(spans) == 2
         assert engine == "paddleocr-3-pp-ocrv6-small-cpu-onnxruntime"
 
     assert len(constructor_calls) == 1
     assert prediction_batches == [(2, 2), (2, 2)]
+
+
+@pytest.mark.parametrize(
+    ("language", "ocr_version", "expected_model", "expected_profile"),
+    [
+        ("hi", "PP-OCRv5_devanagari", "devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+        ("ta", "PP-OCRv5_tamil", "ta_PP-OCRv5_mobile_rec", "pp-ocrv5-tamil"),
+        ("te", "PP-OCRv5_telugu", "te_PP-OCRv5_mobile_rec", "pp-ocrv5-telugu"),
+        ("kn", "PP-OCRv3_kannada_review_required", "ka_PP-OCRv3_mobile_rec", "pp-ocrv3-kannada-review-required"),
+        ("ur", "PP-OCRv5_arabic", "arabic_PP-OCRv5_mobile_rec", "pp-ocrv5-arabic"),
+    ],
+)
+def test_paddleocr_v3_selects_the_requested_script_recognizer(
+    monkeypatch, language, ocr_version, expected_model, expected_profile
+):
+    constructor_options = {}
+
+    class FakePaddleOCR:
+        def __init__(self, **kwargs):
+            constructor_options.update(kwargs)
+
+        def predict(self, _images, batch_size=1):
+            return [
+                SimpleNamespace(json={"res": {
+                    "rec_texts": ["script text"],
+                    "rec_scores": [0.98],
+                    "rec_boxes": [[1, 2, 30, 20]],
+                }})
+            ]
+
+    fake_paddle = ModuleType("paddle")
+    fake_paddle.is_compiled_with_cuda = lambda: False
+    fake_paddleocr = ModuleType("paddleocr")
+    fake_paddleocr.PaddleOCR = FakePaddleOCR
+    monkeypatch.setitem(sys.modules, "paddle", fake_paddle)
+    monkeypatch.setitem(sys.modules, "paddleocr", fake_paddleocr)
+
+    evidence = FrameEvidence(
+        timestamp_seconds=0.0, frame_index=0, reason=["preflight"], motion_score=0.0
+    )
+    spans, engine_name = run_ocr(
+        [(evidence, np.zeros((64, 128, 3), dtype=np.uint8))],
+        max_frames=1,
+        prefer_gpu=False,
+        language=language,
+        ocr_version=ocr_version,
+    )
+
+    assert constructor_options["text_detection_model_name"] == "PP-OCRv6_small_det"
+    assert constructor_options["text_recognition_model_name"] == expected_model
+    assert engine_name == f"paddleocr-3-{expected_profile}-cpu-onnxruntime"
+    assert len(spans) == 1
+    assert spans[0].text == "script text"
 
 
 def test_ocr_duplicate_quality_flags_and_temporal_tracking():
