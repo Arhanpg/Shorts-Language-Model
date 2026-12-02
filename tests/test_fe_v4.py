@@ -212,7 +212,7 @@ def test_github_token_prompt_rejects_cli_token(monkeypatch):
 
     monkeypatch.setenv("GH_TOKEN", "environment-token")
 
-    with pytest.raises(ValueError, match="either --github-token or --github-token-prompt"):
+    with pytest.raises(ValueError, match="Choose exactly one token source"):
         _resolve_github_token("cli-token", "GH_TOKEN", prompt=True)
 
 
@@ -225,7 +225,7 @@ def test_github_cli_token_source_uses_hidden_cli_output(monkeypatch):
 
     def fake_run(command, **kwargs):
         calls.append((command, kwargs))
-        return SimpleNamespace(returncode=0, stdout=" gh-token-value\\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout=" gh-token-value\n", stderr="")
 
     monkeypatch.setattr(local_runner.subprocess, "run", fake_run)
 
