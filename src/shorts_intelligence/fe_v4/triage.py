@@ -77,7 +77,10 @@ def probe_visual(
     sharpness_scores: list[float] = []
     luminance_scores: list[float] = []
     contrast_scores: list[float] = []
-    sample_step = max(1, int(round(fps / max(sample_fps, 0.1))))
+    target_fps = max(float(sample_fps), 0.1)
+    coverage_fps = max_frames / max(float(duration_s), 1.0)
+    effective_target_fps = min(target_fps, coverage_fps)
+    sample_step = max(1, int(round(fps / max(effective_target_fps, 0.1))))
     frame_index = 0
 
     while len(frames) < max_frames:
@@ -150,6 +153,8 @@ def probe_visual(
     capture.release()
     return {
         "sample_count": len(frames),
+        "sample_fps_target": target_fps,
+        "sample_fps_effective": fps / sample_step,
         "sampled_frames": frames,
         "cut_times_s": cut_times,
         "cut_rate_per_min": len(cut_times) / max(duration_s / 60, 1e-6),
