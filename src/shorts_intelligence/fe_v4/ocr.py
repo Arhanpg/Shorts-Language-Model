@@ -12,33 +12,54 @@ import numpy as np
 from shorts_intelligence.schemas import FrameEvidence
 from shorts_intelligence.telemetry.ocr import _normalized_box_union_area, run_ocr
 
+# PaddleOCR language/model routes explicitly supported by the installed
+# PP-OCRv5 model family. Multiple languages may share a script recognizer.
+# Do not map Kannada (kn) to "ka": PaddleOCR's "ka" is Georgian, not Kannada.
+# Languages without a verified route deliberately use the package fallback
+# and are marked for review; they are never silently forced through English.
 _LANGUAGE_MODELS: dict[str, tuple[str, str | None]] = {
-    "en": ("en", None), "english": ("en", None),
-    "hi": ("hi", "PP-OCRv5"), "hindi": ("hi", "PP-OCRv5"),
-    "mr": ("mr", "PP-OCRv5"), "marathi": ("mr", "PP-OCRv5"),
-    "sa": ("sa", "PP-OCRv5"), "sanskrit": ("sa", "PP-OCRv5"),
+    "en": ("en", "PP-OCRv5"), "english": ("en", "PP-OCRv5"),
+    "pt": ("pt", "PP-OCRv5"), "portuguese": ("pt", "PP-OCRv5"),
+    "id": ("id", "PP-OCRv5"), "indonesian": ("id", "PP-OCRv5"),
+    "es": ("es", "PP-OCRv5"), "spanish": ("es", "PP-OCRv5"),
+    "th": ("th", "PP-OCRv5"), "thai": ("th", "PP-OCRv5"),
     "ta": ("ta", "PP-OCRv5"), "tamil": ("ta", "PP-OCRv5"),
     "te": ("te", "PP-OCRv5"), "telugu": ("te", "PP-OCRv5"),
-    "th": ("th", "PP-OCRv5"), "thai": ("th", "PP-OCRv5"),
-    "kn": ("ka", "PP-OCRv3"), "kannada": ("ka", "PP-OCRv3"),
+    "ur": ("arabic", "PP-OCRv5"), "urdu": ("arabic", "PP-OCRv5"),
+    "sd": ("arabic", "PP-OCRv5"), "sindhi": ("arabic", "PP-OCRv5"),
+    # PP-OCRv5's Devanagari recognizer is shared by the documented language
+    # family below. It is an OCR model route, not a language reclassification.
+    "hi": ("hi", "PP-OCRv5"), "hindi": ("hi", "PP-OCRv5"),
+    "mr": ("hi", "PP-OCRv5"), "marathi": ("hi", "PP-OCRv5"),
+    "sa": ("hi", "PP-OCRv5"), "sanskrit": ("hi", "PP-OCRv5"),
+    "ne": ("hi", "PP-OCRv5"), "nepali": ("hi", "PP-OCRv5"),
+    "mai": ("hi", "PP-OCRv5"), "maithili": ("hi", "PP-OCRv5"),
+    "bh": ("hi", "PP-OCRv5"), "bihari": ("hi", "PP-OCRv5"),
+    "bho": ("hi", "PP-OCRv5"), "bhojpuri": ("hi", "PP-OCRv5"),
+    "mag": ("hi", "PP-OCRv5"), "magahi": ("hi", "PP-OCRv5"),
+    "ang": ("hi", "PP-OCRv5"), "angika": ("hi", "PP-OCRv5"),
+    "bgc": ("hi", "PP-OCRv5"), "haryanvi": ("hi", "PP-OCRv5"),
+    "new": ("hi", "PP-OCRv5"), "newari": ("hi", "PP-OCRv5"),
+    "gom": ("hi", "PP-OCRv5"), "konkani": ("hi", "PP-OCRv5"),
 }
 
 
 def resolve_ocr_language(
     source_language: str | None,
 ) -> tuple[str | None, str | None, str | None]:
-    """Resolve ASR language to an OCR model hint without mislabeling unknown text as English.
+    """Resolve an ASR language hint to a documented OCR model route.
 
-    ASR language is only a hint: spoken language and on-screen text can differ.
-    Unsupported or unknown languages use PaddleOCR's default multilingual model
-    rather than forcing the English recognizer, and are explicitly marked partial.
+    Spoken language and on-screen text can differ. Only use a language mapping
+    when a recognizer route is documented. Otherwise let PaddleOCR choose its
+    package default and mark the OCR result partial for human review; never
+    relabel the content as English or pretend the fallback covers that script.
     """
     if not source_language:
         return (
             None,
             None,
-            "ASR language unavailable; PaddleOCR default multilingual model used. "
-            "Visible-text language coverage is not guaranteed.",
+            "ASR language unavailable; PaddleOCR package default used. "
+            "This is not a multilingual-coverage guarantee; review visible text.",
         )
     key = source_language.strip().casefold().replace("_", "-")
     if key in _LANGUAGE_MODELS:
@@ -49,9 +70,9 @@ def resolve_ocr_language(
         language, version = _LANGUAGE_MODELS[short_key]
         return language, version, None
     return None, None, (
-        f"ASR language {source_language!r} has no configured PaddleOCR model mapping; "
-        "PaddleOCR default multilingual model used instead of forcing English. "
-        "Visible-text language coverage is not guaranteed."
+        f"ASR language {source_language!r} has no verified PaddleOCR model mapping; "
+        "PaddleOCR package default used instead of forcing English. "
+        "Visible-text script coverage is not guaranteed; human review is recommended."
     )
 
 
