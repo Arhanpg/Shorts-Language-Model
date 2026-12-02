@@ -161,7 +161,7 @@ The permanent deduplication database is stored in the **Shorts-Language-Model ch
 
 `D:\\Shorts LLM\\Shorts-Language-Model\\.shortslm\\local_features.sqlite3`
 
-The first run after this update migrates the previous `<output-root>\\.shortslm\\local_features_v4_1_4.sqlite3` ledger into that project-local database when the old database is still present. The migration preserves completed IDs; interrupted in-flight rows are made retryable. **Run at least once to perform the migration before deleting the old F: `.shortslm` state folder.** After migration, deleting/replacing URL text files or deleting F: feature folders does not erase the completed-ID history. Do not delete the project `.shortslm` directory during routine cleanup.
+The first run after this update migrates the previous `<output-root>\\.shortslm\\local_features_v4_1_4.sqlite3` ledger into that project-local database when the old database is still present. It also performs a one-time scan of retained per-video `local-run-manifest.json` files as a fallback if that legacy SQLite file is already missing. The migration preserves completed IDs; interrupted in-flight rows are made retryable. **Run at least once before deleting the old F: `.shortslm` state folder or the retained feature folders.** After migration, deleting/replacing URL text files or deleting F: feature folders does not erase the completed-ID history. Do not delete the project `.shortslm` directory during routine cleanup.
 
 Normal pilot command:
 
