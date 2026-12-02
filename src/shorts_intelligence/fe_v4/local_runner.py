@@ -434,7 +434,8 @@ class LocalFeatureStore:
                     ON CONFLICT(platform,media_id) DO UPDATE SET
                         status='completed',files_json=NULL,local_output_dir=NULL,last_error=NULL,
                         updated_at=excluded.updated_at,
-                        completed_at=COALESCE(feature_jobs.completed_at,excluded.completed_at)""",
+                        completed_at=COALESCE(feature_jobs.completed_at,excluded.completed_at),
+                        lease_owner=NULL,lease_expires_at=NULL""",
                     (item.platform, item.media_id, item.url, now, now, now),
                 )
         if old_output:
@@ -476,7 +477,8 @@ class LocalFeatureStore:
         with self._lock, self._db:
             self._db.execute(
                 """UPDATE feature_jobs SET status='pending_publish',media_sha256=?,
-                    local_output_dir=?,files_json=?,last_error=NULL,updated_at=?
+                    local_output_dir=?,files_json=?,last_error=NULL,updated_at=?,
+                    lease_owner=NULL,lease_expires_at=NULL
                 WHERE platform=? AND media_id=?""",
                 (media_sha256, str(output_dir.resolve()), files_json, now, item.platform, item.media_id),
             )
@@ -1152,7 +1154,7 @@ def _should_process_item(
 ) -> bool:
     if pending_publish or item_status == "pending_publish":
         return False
-    if item_status == "completed" and not reprocess_completed:
+    if item_status == "completed":
         return False
     return not (item_status == "failed" and not retry_failed)
 
@@ -1656,8 +1658,7 @@ class LocalFeatureRunner:
 
         current_states = self.store.states()
         skipped_completed = sum(
-            1 for item in inventory
-            if current_states.get(item.key) == "completed" and not self.reprocess_completed
+            1 for item in inventory if current_states.get(item.key) == "completed"
         )
         skipped_failed = sum(
             1 for item in inventory
@@ -1667,51 +1668,80 @@ class LocalFeatureRunner:
             (row["platform"], row["media_id"])
             for row in self.store.pending_publications()
         }
-        selected: list[URLItem] = []
+        proposed: list[URLItem] = []
         for item in inventory:
             item_status = current_states.get(item.key)
             if not _should_process_item(
                 item_status,
                 retry_failed=self.retry_failed,
-                reprocess_completed=self.reprocess_completed,
+                reprocess_completed=False,
                 pending_publish=item.key in pending_keys,
             ):
                 continue
             if (
                 remote_tree_truncated
                 and self.publisher is not None
-                and not self.reprocess_completed
-                and len(selected) < self.limit
+                and len(proposed) < self.limit
                 and self.publisher.has_feature(item.platform, item.media_id)
             ):
                 self.store.seed_remote_completed(item)
                 skipped_completed += 1
                 continue
-            selected.append(item)
-            if len(selected) >= self.limit:
+            proposed.append(item)
+            if len(proposed) >= self.limit:
                 break
 
         if self.dry_run:
-            console.print(f"[bold green]Dry run:[/bold green] next batch = {len(selected):,} uncompleted unique videos.")
-            for item in selected[:20]:
+            console.print(
+                f"[bold green]Dry run:[/bold green] next batch = {len(proposed):,} "
+                "uncompleted unique videos."
+            )
+            for item in proposed[:20]:
                 console.print(f"  {item.platform}: {item.media_id}  {item.url}")
             return {
-                "inventory": len(inventory), "skipped_completed": skipped_completed,
+                "inventory": len(inventory),
+                "skipped_completed": skipped_completed,
                 "skipped_failed": skipped_failed,
-                "selected": len(selected), "dry_run": True,
-            }
-        if not selected:
-            console.print("[green]No new unique URLs remain in the source lists.[/green]")
-            return {
-                "inventory": len(inventory), "skipped_completed": skipped_completed,
-                "selected": 0, "completed_this_run": recovered,
-                "pending_publish_failures": pending_failures,
-                "failed_or_pending_this_run": pending_failures,
+                "selected": len(proposed),
+                "dry_run": True,
+                "state_database": str(self.state_db),
             }
 
-        for item in selected:
-            self._backup_existing_output(item)
-            self.store.queue(item)
+        selected, claim_stats = self.store.claim_batch(
+            proposed,
+            limit=self.limit,
+            lease_owner=self.lease_owner,
+            retry_failed=self.retry_failed,
+        )
+        skipped_completed += claim_stats["completed"]
+        skipped_failed += claim_stats["failed"]
+        if not selected:
+            console.print(
+                "[green]No new URLs were claimable.[/green] "
+                f"Completed skipped: {skipped_completed:,}; "
+                f"already claimed by another run: {claim_stats['active']:,}."
+            )
+            return {
+                "inventory": len(inventory),
+                "skipped_completed": skipped_completed,
+                "skipped_failed": skipped_failed,
+                "selected": 0,
+                "completed_this_run": recovered,
+                "pending_publish_failures": pending_failures,
+                "failed_or_pending_this_run": pending_failures,
+                "state_database": str(self.state_db),
+            }
+
+        if self.reprocess_completed:
+            console.print(
+                "[yellow]Ignoring --reprocess-completed: completed media IDs are immutable "
+                "deduplication records and will never be selected again.[/yellow]"
+            )
+        if self.legacy_rows_migrated:
+            console.print(
+                f"[green]Migrated {self.legacy_rows_migrated:,} legacy rows into the "
+                f"project-local ledger: {self.state_db}[/green]"
+            )
 
         results_queue: Queue[Any] = Queue(maxsize=max(2, self.feature_workers * 2))
         stop_producer = Event()
@@ -1742,6 +1772,7 @@ class LocalFeatureRunner:
         deferred_downloads = 0
         uploaded_bytes = 0
         started = time.monotonic()
+        last_heartbeat = started
 
         def handle_finished(done_futures: Iterable[Future[tuple[dict[str, Any], Path]]]) -> None:
             nonlocal completed_this_run, failures, uploaded_bytes
@@ -1872,6 +1903,10 @@ class LocalFeatureRunner:
         try:
             with feature_pool:
                 while not download_finished or pending:
+                    now = time.monotonic()
+                    if now - last_heartbeat >= 20:
+                        self.store.heartbeat_claims(self.lease_owner, lease_seconds=120)
+                        last_heartbeat = now
                     if len(pending) >= self.feature_workers:
                         done, _ = wait(tuple(pending), return_when=FIRST_COMPLETED, timeout=0.35)
                         if done:
@@ -1944,6 +1979,11 @@ class LocalFeatureRunner:
                 if error is None:
                     _media, download_dir = downloaded
                     shutil.rmtree(download_dir, ignore_errors=True)
+            released = self.store.release_claims(self.lease_owner)
+            if released:
+                console.print(
+                    f"[yellow]Released {released:,} unfinished URL claims for safe retry.[/yellow]"
+                )
 
         elapsed = time.monotonic() - started
         report = {
