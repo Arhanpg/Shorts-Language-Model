@@ -324,17 +324,19 @@ Check progress:
 shorts-lm features status
 ~~~~
 
-The local completion database is `.shortslm/local_features_v4_1_4.sqlite3`. It is intentionally separate from the previous v4.1.3 run state. Remote feature IDs from all previous v4 prefixes are checked when seeding deduplication.
+The local completion database is `<ShortsLM repo>/.shortslm/local_features.sqlite3`. It is intentionally separate from the previous v4.1.3 run state. Remote feature IDs from all previous v4 prefixes are checked when seeding deduplication.
 
 
 ## What remains on the laptop
 
-Persistent (small) files:
+Persistent (small) project-state files in the ShortsLM checkout:
 
-- .shortslm/local_features_v4_1_4.sqlite3 — completed/pending job state and resume ledger.
-- .shortslm/fe_v4_stage_ledger.sqlite3 — per-modality stage cache/checkpoints.
-- .shortslm/local-feature-failures.jsonl — failed URL and error summaries.
-- .shortslm/reports/ — local run summaries.
+- `.shortslm/local_features.sqlite3` — completed/pending job state, immutable ID history, and active leases.
+- `.shortslm/fe_v4_stage_ledger.sqlite3` — per-modality stage cache/checkpoints.
+- `.shortslm/local-feature-failures.jsonl` — failed URL and error summaries.
+- `.shortslm/reports/` — local run summaries.
+
+Temporary media downloads and scratch files are under the F: output root's `.work/downloads/`. Completed per-video feature folders remain under the F: output root in local-only mode. Do not delete the project-local SQLite file during routine disk cleanup.
 
 For each successfully uploaded video, its MP4 temporary directory and complete per-video feature output directory (including JSON, SFDL, Parquet, VLM annotation, and per-stage cache artifacts) are removed. Feature-directory deletion retries transient Windows file-lock errors. The SQLite completion ledger retains the local-output path until deletion is verified; if the laptop loses power or Windows temporarily prevents deletion after the GitHub commit, the next run retries cleanup before processing new URLs. If an upload fails, the MP4 is removed but the feature directory is intentionally retained as a retry queue; it is deleted immediately after a later successful publication. The small SQLite job ledger and run/failure logs remain locally; they do not contain the extracted feature files.
 
