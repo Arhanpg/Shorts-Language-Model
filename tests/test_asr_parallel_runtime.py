@@ -84,3 +84,83 @@ def test_v4_asr_stage_forwards_persistent_worker_flag(monkeypatch, tmp_path):
     assert captured["device"] == "cuda"
     assert result["engine"] == "fake-persistent-asr"
     assert result["detected_language"] == "en"
+
+
+
+def test_persistent_asr_worker_reuses_one_model_for_multiple_clips(monkeypatch):
+    from shorts_intelligence.telemetry.asr import _persistent_transcription_worker
+
+    construction_calls = []
+    transcription_calls = []
+
+    class FakeSegment:
+        start = 0.1
+        end = 0.9
+        text = "reused model transcript"
+        words = []
+        no_speech_prob = 0.01
+        avg_logprob = -0.15
+        compression_ratio = 1.0
+        temperature = 0.0
+
+    class FakeWhisperModel:
+        def __init__(self, model_name, **kwargs):
+            construction_calls.append((model_name, kwargs))
+
+        def transcribe(self, path, **kwargs):
+            transcription_calls.append((path, kwargs))
+            return iter([FakeSegment()]), SimpleNamespace(
+                language="en",
+                language_probability=0.99,
+            )
+
+    class FakeConnection:
+        def __init__(self):
+            self.requests = [
+                {
+                    "audio_path": "clip-one.wav",
+                    "model_name": "large-v3-turbo",
+                    "language": None,
+                    "device": "cpu",
+                    "compute_type": "int8",
+                    "cpu_threads": 1,
+                },
+                {
+                    "audio_path": "clip-two.wav",
+                    "model_name": "large-v3-turbo",
+                    "language": None,
+                    "device": "cpu",
+                    "compute_type": "int8",
+                    "cpu_threads": 1,
+                },
+                {"command": "close"},
+            ]
+            self.responses = []
+            self.closed = False
+
+        def recv(self):
+            if not self.requests:
+                raise EOFError
+            return self.requests.pop(0)
+
+        def send(self, response):
+            self.responses.append(response)
+
+        def close(self):
+            self.closed = True
+
+    fake_fw = ModuleType("faster_whisper")
+    fake_fw.WhisperModel = FakeWhisperModel
+    monkeypatch.setitem(sys.modules, "vidtrace", None)
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_fw)
+    connection = FakeConnection()
+
+    _persistent_transcription_worker(connection)
+
+    assert len(construction_calls) == 1
+    assert len(transcription_calls) == 2
+    assert len(connection.responses) == 2
+    assert all(response["ok"] for response in connection.responses)
+    assert all(response["engine"] == "faster-whisper-cpu" for response in connection.responses)
+    assert all(response["language"] == "en" for response in connection.responses)
+    assert connection.closed is True
