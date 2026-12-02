@@ -126,7 +126,7 @@ def test_paddleocr_v3_batches_frames_and_reuses_script_recognizer(monkeypatch):
             language="en",
         )
         assert len(spans) == 2
-        assert engine == "paddleocr-3-pp-ocrv5-multilingual-cpu-onnxruntime"
+        assert engine == "paddleocr-3-pp-ocrv5-english-cpu-onnxruntime"
 
     assert len(constructor_calls) == 1
     assert prediction_batches == [(2, 2), (2, 2)]

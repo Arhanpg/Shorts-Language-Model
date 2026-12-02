@@ -15,7 +15,7 @@ Temporary MP4 downloads and scratch files remain under `<output-root>\\.work\\do
 Normal pilot command:
 
 ```powershell
-shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --cpu-threads 6 --ocr-device auto --local-only
 ```
 
 Repeat the same command with `--limit 1000` to process the next unseen batch. Completed IDs are always skipped; duplicate query parameters or alternate URL forms for the same platform ID normalize to one unique job. Atomic SQLite claims protect against two simultaneous runs selecting the same IDs. Active jobs have renewable leases; unfinished claims are released as `deferred` when a run exits.
@@ -23,7 +23,7 @@ Repeat the same command with `--limit 1000` to process the next unseen batch. Co
 The legacy `--reprocess-completed` flag is ignored. It cannot bypass deduplication. For a deliberate one-time refresh of already completed feature bundles, use the separate local-only recovery command below. It selects only completed IDs and never adds unseen URLs:
 
 ```powershell
-shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only --rebuild-completed
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --cpu-threads 6 --ocr-device auto --local-only --rebuild-completed
 ```
 
 Existing bundles are backed up before rebuilding and restored, with the completed state retained, if a rebuild fails or is interrupted. Do not include `--rebuild-completed` in normal batches. Use `--retry-failed` only to retry permanent failures; deferred YouTube IDs are eligible on the next normal run.
@@ -59,6 +59,10 @@ The ASR language does not prove the captions or overlays use that same script. T
 The 12-frame evidence cap is retained. The recognizer cache is process-wide and bounded, so repeated languages reuse loaded models instead of initializing them for every video. The model names follow [PaddleOCR's current text-recognition model table](https://www.paddleocr.ai/latest/en/version3.x/module_usage/text_recognition.html).
 
 ### ASR and Windows process safety
+
+The Faster-Whisper CPU fallback now defaults to **6 CPU threads** (previously 2), while retaining `large-v3-turbo`, INT8 CPU inference, beam size 3, and segment-level timestamps. This increases CPU parallelism when CUDA is unavailable; the real throughput gain depends on the laptop's CPU and must be checked from the next run report. Override it with `--cpu-threads N` when benchmarking. It does not change OCR model selection or lower the ASR model size.
+
+For GPU ASR, `--device auto` needs the CUDA 12 cuBLAS and cuDNN 9 runtime libraries used by current CTranslate2/Faster-Whisper. If either is missing, the runner intentionally falls back to CPU. The 4 GB GPU policy keeps OCR on CPU when ASR acquires CUDA, avoiding two large inference stacks competing for VRAM. Confirm the actual `asr.engine` and device in the report; do not infer GPU use from `nvidia-smi` alone.
 
 The persistent child worker now uses Faster-Whisper directly and does **not** import VidTrace or PaddlePaddle. The previous VidTrace shutdown path called a GPU cleanup routine that imported Paddle into the ASR child process while the parent process already held PaddleOCR, matching the `libpaddle.pyd` conflict in the Windows log. ASR remains one warm, serialized worker with timeout/restart protection; startup now checks for the CUDA 12 cuBLAS and cuDNN 9 runtime libraries as well as the CTranslate2 device count. If a required DLL is missing, the run selects CPU deliberately and reports the missing library, rather than starting CUDA and paying for a failed initialization on each batch. GPU inference concurrency remains one to protect the 4 GB RTX 3050.
 
@@ -300,19 +304,19 @@ The preflight checks that GitHub can see the repository, confirms it is private,
 First run a five-video smoke test with the hidden token prompt:
 
 ~~~~powershell
-shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 5 --platform all --download-workers 4 --feature-workers 2 --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_4" --asr-model large-v3-turbo --device auto --ocr-device auto --github-token-prompt
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 5 --platform all --download-workers 4 --feature-workers 2 --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_4" --asr-model large-v3-turbo --device auto --cpu-threads 6 --ocr-device auto --github-token-prompt
 ~~~~
 
 The direct inline-token form is also supported (replace the placeholder with your token; note the shell-history/process-argument risk):
 
 ~~~~powershell
-shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 5 --platform all --download-workers 4 --feature-workers 2 --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_4" --asr-model large-v3-turbo --device auto --ocr-device auto --github-token "YOUR_TOKEN"
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 5 --platform all --download-workers 4 --feature-workers 2 --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_4" --asr-model large-v3-turbo --device auto --cpu-threads 6 --ocr-device auto --github-token "YOUR_TOKEN"
 ~~~~
 
 After verifying the five-video output, run the requested 1,000-video batch:
 
 ~~~~powershell
-shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 1000 --platform all --download-workers 4 --feature-workers 2 --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_4" --asr-model large-v3-turbo --device auto --ocr-device auto --github-token-prompt
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 1000 --platform all --download-workers 4 --feature-workers 2 --destination-repo "Arhanpg/ShortsLM-Personal-Features" --destination-branch main --destination-prefix "personal_pilot/features_v4_1_4" --asr-model large-v3-turbo --device auto --cpu-threads 6 --ocr-device auto --github-token-prompt
 ~~~~
 
 Use `--github-token "YOUR_TOKEN"` instead of `--github-token-prompt` to pass the token inline. Repeat the 1,000-video command to advance to the next unique, uncompleted videos.
