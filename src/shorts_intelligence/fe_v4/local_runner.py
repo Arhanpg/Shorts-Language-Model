@@ -1105,6 +1105,19 @@ def detect_local_devices(
     }
 
 
+def _find_project_root() -> Path:
+    """Locate the ShortsLM checkout independently of the feature-output drive."""
+    candidates = [Path.cwd().resolve(), Path(__file__).resolve()]
+    for candidate in candidates:
+        for parent in (candidate, *candidate.parents):
+            if (
+                (parent / "pyproject.toml").is_file()
+                and (parent / "src" / "shorts_intelligence").is_dir()
+            ):
+                return parent
+    return Path.cwd().resolve()
+
+
 def _remove_local_tree(path: Path, *, attempts: int = 3) -> bool:
     """Delete a local artifact directory, retrying transient Windows file locks."""
     path = path.expanduser()
@@ -1305,6 +1318,16 @@ class LocalFeatureRunner:
             if token and not self.local_only else None
         )
         self.store = LocalFeatureStore(self.state_db)
+        self.lease_owner = uuid.uuid4().hex
+        self.legacy_rows_migrated = 0
+        if self.local_only:
+            legacy_candidates = [
+                self.output_dir / ".shortslm" / "local_features_v4_1_4.sqlite3",
+                self.output_dir / ".shortslm" / "local_features.sqlite3",
+            ]
+            for legacy_path in legacy_candidates:
+                if legacy_path.resolve() != self.state_db and legacy_path.is_file():
+                    self.legacy_rows_migrated += self.store.import_legacy_database(legacy_path)
         self.gpu_semaphore = Semaphore(1)
         self.ledger = StageLedger(self.state_root / "fe_v4_stage_ledger.sqlite3")
 
@@ -2186,8 +2209,8 @@ def run_local_features(
     platform: Literal["all", "instagram", "youtube"] = typer.Option("all", "--platform"),
     download_workers: int = typer.Option(4, "--download-workers", min=1, max=16),
     feature_workers: int = typer.Option(2, "--feature-workers", min=1, max=4),
-    state_db: Path = typer.Option(Path(".shortslm/local_features_v4_1_4.sqlite3"), "--state-db"),
-    work_dir: Path = typer.Option(Path(".shortslm/local_feature_work_v4_1_4"), "--work-dir"),
+    state_db: Path = typer.Option(Path(".shortslm/local_features.sqlite3"), "--state-db"),
+    work_dir: Path = typer.Option(Path(".shortslm/work"), "--work-dir"),
     local_only: bool = typer.Option(
         False, "--local-only",
         help="Never contact GitHub; retain all generated feature artifacts on this computer.",
@@ -2258,10 +2281,11 @@ def run_local_features(
     if local_only:
         output_dir = output_dir.expanduser().resolve()
         output_dir.mkdir(parents=True, exist_ok=True)
-        default_state = Path(".shortslm/local_features_v4_1_4.sqlite3")
-        default_work = Path(".shortslm/local_feature_work_v4_1_4")
+        project_root = _find_project_root()
+        default_state = Path(".shortslm/local_features.sqlite3")
+        default_work = Path(".shortslm/work")
         if state_db == default_state:
-            state_db = output_dir / ".shortslm" / "local_features_v4_1_4.sqlite3"
+            state_db = project_root / ".shortslm" / "local_features.sqlite3"
         if work_dir == default_work:
             work_dir = output_dir / ".work"
     for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
@@ -2302,7 +2326,7 @@ def run_local_features(
 @features_app.command("status")
 def local_feature_status(
     state_db: Path = typer.Option(
-        Path(r"F:\Personal features\ShortsLM-Personal-Features\personal_pilot\Local features\.shortslm\local_features_v4_1_4.sqlite3"),
+        Path(".shortslm/local_features.sqlite3"),
         "--state-db",
     ),
 ) -> None:
