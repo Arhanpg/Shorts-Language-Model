@@ -26,6 +26,7 @@ def test_cpu_thread_budget_is_applied_to_faster_whisper(monkeypatch, tmp_path):
 
         def transcribe(self, _path, **kwargs):
             assert kwargs["vad_filter"] is True
+            captured["transcribe_options"] = kwargs
             return iter([FakeSegment()]), SimpleNamespace(
                 language="en", language_probability=0.99
             )
@@ -49,6 +50,7 @@ def test_cpu_thread_budget_is_applied_to_faster_whisper(monkeypatch, tmp_path):
     assert captured["options"]["compute_type"] == "int8"
     assert captured["options"]["cpu_threads"] == 1
     assert captured["options"]["num_workers"] == 1
+    assert captured["transcribe_options"]["word_timestamps"] is False
     assert len(segments) == 1
     assert engine == "faster-whisper-cpu"
     assert language == "en"
@@ -173,6 +175,7 @@ def test_persistent_asr_worker_reuses_one_model_without_importing_paddle_or_vidt
     assert len(construction_calls) == 1
     assert len(transcription_calls) == 2
     assert len(connection.responses) == 2
+    assert all(call[1]["word_timestamps"] is False for call in transcription_calls)
     assert all(response["ok"] for response in connection.responses)
     assert all(response["engine"] == "faster-whisper-cpu" for response in connection.responses)
     assert all(response["language"] == "en" for response in connection.responses)
