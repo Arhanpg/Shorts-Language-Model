@@ -195,6 +195,7 @@ def _reset_process_ocr_cache():
 
 def test_process_wide_ocr_cache_is_shared_between_threads():
     from concurrent.futures import ThreadPoolExecutor
+
     from shorts_intelligence.telemetry import ocr as ocr_module
 
     constructor_calls = []
