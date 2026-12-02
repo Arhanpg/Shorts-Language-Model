@@ -112,16 +112,23 @@ def resolve_ocr_language(
     if language in _LANGUAGE_RECOGNIZERS:
         _model, profile = _LANGUAGE_RECOGNIZERS[language]
         note = (
-            "Kannada uses the explicit PP-OCRv3 ka checkpoint because PaddleOCR "
-            "documentation is inconsistent about the ka language code; verify "
-            "Kannada spans manually."
-            if language == "kn"
-            else None
+            "Recognizer selected from the ASR spoken-language hint only; "
+            "on-screen text may use another or multiple scripts. Human-review "
+            "OCR spans before using them as labels."
         )
+        if language == "kn":
+            note += (
+                " Kannada uses the explicit PP-OCRv3 ka checkpoint because "
+                "PaddleOCR documentation is inconsistent about the ka language code."
+            )
         return language, profile, note
 
     if language in _PP_OCRV6_LANGUAGES:
-        return language, "PP-OCRv6_small", None
+        return language, "PP-OCRv6_small", (
+            "PP-OCRv6 recognizer selected from the ASR spoken-language hint; "
+            "on-screen text may use another or multiple scripts. Human-review "
+            "OCR spans before using them as labels."
+        )
 
     if key in _UNSUPPORTED_INDIAN_LANGUAGES or short_key in _UNSUPPORTED_INDIAN_LANGUAGES:
         return None, "UNSUPPORTED", (
