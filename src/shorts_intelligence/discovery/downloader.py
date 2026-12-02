@@ -7,6 +7,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,27 @@ from shorts_intelligence.discovery.models import DiscoveredCandidate
 
 class DownloadError(RuntimeError):
     """A source-specific downloader could not produce a local MP4."""
+
+
+class DownloadDeferredError(DownloadError):
+    """A URL was deferred because its source is temporarily rate-limited or blocked."""
+
+
+# Keep YouTube extractor sessions serialized across download-worker threads. Other
+# platform downloads remain concurrent; yt-dlp also applies bounded request pacing.
+_YOUTUBE_DOWNLOAD_LOCK = threading.Lock()
+_YOUTUBE_ACCESS_BLOCKED = threading.Event()
+
+
+def _is_youtube_guest_block(error: BaseException) -> bool:
+    message = str(error).casefold()
+    return any(
+        marker in message
+        for marker in (
+            "429", "too many requests", "rate limit",
+            "sign in to confirm", "not a bot", "bot check",
+        )
+    )
 
 
 def _is_access_or_transport_failure(error: BaseException) -> bool:
@@ -158,6 +181,14 @@ def _download_with_ytdlp(candidate: DiscoveredCandidate, output_dir: Path) -> Pa
         "socket_timeout": 30,
         "postprocessors": [{"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}],
     }
+    if candidate.platform == "youtube":
+        # yt-dlp documents request/download pacing as the safer response to guest
+        # rate limits. This is deliberately conservative and only affects YouTube.
+        options.update({
+            "sleep_requests": 0.75,
+            "sleep_interval": 5.0,
+            "max_sleep_interval": 10.0,
+        })
     # Prefer Node when available. Deno remains yt-dlp's default on machines
     # without Node, while this avoids the observed Deno challenge-runtime error.
     node_runtime = shutil.which("node")
@@ -165,24 +196,50 @@ def _download_with_ytdlp(candidate: DiscoveredCandidate, output_dir: Path) -> Pa
         options["js_runtimes"] = {"node": {"path": node_runtime}}
 
     try:
-        with YoutubeDL(options) as ydl:
-            info = ydl.extract_info(str(candidate.canonical_url), download=True)
-            if not isinstance(info, dict):
-                raise DownloadError("yt-dlp returned no video information.")
-            _capture_youtube_metadata(candidate, info)
-            requested = info.get("requested_downloads") or []
-            candidate_paths = [
-                Path(item["filepath"]) for item in requested
-                if isinstance(item, dict) and item.get("filepath")
-            ]
-            candidate_paths += [
-                Path(ydl.prepare_filename(info)),
-                output_dir / f"{candidate.source_id}.mp4",
-            ]
+        download_guard = (
+            _YOUTUBE_DOWNLOAD_LOCK
+            if candidate.platform == "youtube"
+            else nullcontext()
+        )
+        with download_guard:
+            if candidate.platform == "youtube" and _YOUTUBE_ACCESS_BLOCKED.is_set():
+                raise DownloadDeferredError(
+                    "YouTube downloads are paused for this run after an earlier 429 "
+                    "or bot-verification response. Instagram downloads can continue. "
+                    "This URL is deferred for the next run after a cooldown."
+                )
+            try:
+                with YoutubeDL(options) as ydl:
+                    info = ydl.extract_info(str(candidate.canonical_url), download=True)
+                    if not isinstance(info, dict):
+                        raise DownloadError("yt-dlp returned no video information.")
+                    _capture_youtube_metadata(candidate, info)
+                    requested = info.get("requested_downloads") or []
+                    candidate_paths = [
+                        Path(item["filepath"]) for item in requested
+                        if isinstance(item, dict) and item.get("filepath")
+                    ]
+                    candidate_paths += [
+                        Path(ydl.prepare_filename(info)),
+                        output_dir / f"{candidate.source_id}.mp4",
+                    ]
+            except Exception as exc:
+                if candidate.platform == "youtube" and _is_youtube_guest_block(exc):
+                    _YOUTUBE_ACCESS_BLOCKED.set()
+                raise
     except DownloadError:
         raise
     except Exception as exc:
-        raise DownloadError(f"yt-dlp failed for {candidate.canonical_url}: {exc}") from exc
+        detail = str(exc)
+        if candidate.platform == "youtube" and _is_youtube_guest_block(exc):
+            raise DownloadDeferredError(
+                "YouTube refused this anonymous request (rate limit or bot verification). "
+                "The runner paused further YouTube requests for this batch and deferred "
+                "this URL. A fresh run after a cooldown can retry it; an optional yt-dlp "
+                "PO-token provider may help but cannot guarantee access from a blocked IP. "
+                f"Original error: {detail}"
+            ) from exc
+        raise DownloadError(f"yt-dlp failed for {candidate.canonical_url}: {detail}") from exc
 
     for path in candidate_paths:
         if path.exists() and path.suffix.lower() == ".mp4" and path.stat().st_size > 0:

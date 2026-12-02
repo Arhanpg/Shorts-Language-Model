@@ -78,7 +78,9 @@ def test_unknown_ocr_language_uses_default_model_without_claiming_english():
     assert language is None
     assert version is None
     assert "Gujarati" in note
-    assert "default multilingual model" in note
+    assert "no verified PaddleOCR model mapping" in note
+    assert "PaddleOCR package default used" in note
+    assert "Visible-text script coverage is not guaranteed" in note
     assert "English fallback" not in note
 
 
@@ -86,7 +88,9 @@ def test_missing_ocr_language_uses_default_model():
     language, version, note = ocr_module.resolve_ocr_language(None)
     assert language is None
     assert version is None
-    assert "default multilingual model" in note
+    assert "language unavailable" in note
+    assert "PaddleOCR package default used" in note
+    assert "not a multilingual-coverage guarantee" in note
 
 
 def test_thai_ocr_language_uses_pp_ocrv5():
@@ -136,3 +140,11 @@ def test_ocr_sampler_uses_ffmpeg_when_opencv_cannot_decode(monkeypatch, tmp_path
     assert warnings == []
     assert len(calls) == 2
     assert all("ffmpeg_decode_fallback" in frame.reason for frame, _image in frames)
+
+
+
+def test_portuguese_ocr_uses_supported_latin_recognizer():
+    language, version, note = ocr_module.resolve_ocr_language("pt-BR")
+    assert language == "pt"
+    assert version == "PP-OCRv5"
+    assert note is None

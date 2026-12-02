@@ -1,4 +1,4 @@
-# Local-only laptop mode (v4.1.5)
+# Local-only laptop mode (v4.1.7)
 
 The runner now supports a local-only mode. It downloads and analyzes permitted YouTube Shorts/Instagram Reels on the Windows computer, does not resolve or validate a GitHub token, never contacts the GitHub API, and never publishes artifacts. Video-platform access is still required to acquire media.
 
@@ -13,10 +13,14 @@ Local progress and stage checkpoints live under `<output-root>\.shortslm\`; temp
 Start with five videos:
 
 ```powershell
-shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 5 --platform all --download-workers 2 --feature-workers 1 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 5 --platform all --download-workers 2 --feature-workers 1 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only --reprocess-completed --retry-failed
 ```
 
-After inspecting the quality, run the next 1,000:
+After inspecting the five-video outputs, run the next 1,000 with the same command and `--limit 1000`, but **omit** `--reprocess-completed` and `--retry-failed` for normal resume behavior. Completed videos are skipped, temporarily deferred YouTube URLs are selected automatically by the next run, and permanent failures require `--retry-failed`.
+
+Use `--reprocess-completed` only when you deliberately want to rebuild a previous result with a newer feature-engine version. This flag is needed for the original three-video pilot after upgrading to v4.1.5; otherwise the local SQLite ledger will correctly skip them as completed. Existing per-video output folders are backed up during a replacement attempt, restored if download/extraction fails, and discarded only after the new local manifest is committed.
+
+Normal resume batch (after the pilot has been rebuilt and reviewed):
 
 ```powershell
 shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 1000 --platform all --download-workers 2 --feature-workers 1 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only
@@ -31,6 +35,44 @@ Use `--output-dir "F:\\somewhere\\else"` to override the default output root. Ch
 # Local Windows ShortsLM Feature Extraction (v4.1.4)
 
 This is the native Windows CLI runner for the discovered YouTube Shorts and Instagram Reels URL lists. It does not use Google Colab.
+
+## v4.1.7 quality and throughput improvements
+
+The local runner now enables a **persistent ASR worker** for batch extraction. Faster-Whisper/VidTrace model initialization is reused across clips in one run; requests to the warm worker are serialized, while video download, decoding, visual analysis and audio analysis continue in bounded parallel workers. The configured ASR timeout still applies. If the worker hangs or crashes, it is terminated and rebuilt for the next clip. The worker is released when the local runner exits.
+
+PaddleOCR now uses one process-wide cache (up to four language/device configurations) instead of loading a separate model in each feature-worker thread. PaddleOCR prediction is serialized because mutable predictor instances should not be assumed thread-safe. Other feature stages remain parallel. On a 4 GB RTX 3050, the recommended automatic device policy remains ASR on CUDA and OCR on CPU.
+
+Visual sampling targets 2 frames/second with a maximum of 180 frames. Its interval adapts to clip duration so the sample spans the full video rather than stopping after the opening 48 seconds. The probe also records low-resolution Farneback optical-flow motion proxies and frame-level sharpness, luminance and contrast summaries. Histogram cuts remain candidate events, not ground-truth scene boundaries; the run report records the actual sampling rate. `person_ratio` remains unavailable; this change does not add a person detector, pose estimator, VLM, music mood classifier or source-separation model.
+
+Local training JSONL files stay once under `training_views/`; they are no longer copied a second time into the clip root. The root contains the canonical feature/SFDL/Parquet/annotation artifacts and local manifest. Source MP4s are deleted after extraction.
+
+## YouTube anonymous access and rate limiting
+
+The downloader serializes YouTube extractor sessions and uses yt-dlp's request/download pacing (0.75 seconds between extraction requests and a random 5–10 second pre-download interval). Instagram downloads remain eligible to run concurrently. This deliberately trades some raw request speed for fewer guest-session rate-limit failures. yt-dlp's current extractor guidance recommends request pacing when guest sessions are rate-limited.
+
+YouTube controls are external to this program. HTTP 429, IP-based bot checks, private/deleted videos and login-gated content cannot be made universally downloadable by changing Python code. A 429 or bot-check failure is reported clearly and opens a per-run YouTube circuit breaker: remaining YouTube URLs in that batch are deferred without starting more yt-dlp sessions, while Instagram downloads can continue. Deferred URLs are checkpointed with status `deferred` and are selected automatically by the next normal run; unlike genuine extraction failures, they do not require `--retry-failed`.
+
+An optional local proof-of-origin (PO) token provider can improve some yt-dlp YouTube requests without a Hugging Face token or YouTube account login. It is optional; the main pipeline does not require it.
+
+Install its yt-dlp plugin into the active venv:
+
+```powershell
+pip install -e ".[youtube-pot]"
+```
+
+The plugin also needs its local provider service. One supported Node.js setup is:
+
+```powershell
+git clone --depth 1 --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git "$env:USERPROFILE\bgutil-ytdlp-pot-provider"
+cd "$env:USERPROFILE\bgutil-ytdlp-pot-provider\server"
+npm ci
+npx tsc
+node build/main.js
+```
+
+Keep that server running on its default loopback address `127.0.0.1:4416` while the ShortsLM download run executes. Use a current Node.js 22+ installation. The provider is a third-party yt-dlp plugin; its maintainers explicitly state that a PO token does **not** guarantee bypassing 403 responses or bot checks, and it does not override IP-based login restrictions. Do not publish the provider port on a public network.
+
+No Hugging Face token is read by local-only feature extraction. Public Faster-Whisper model weights may still be downloaded on first use if they are not already cached locally.
 
 ## Input files
 

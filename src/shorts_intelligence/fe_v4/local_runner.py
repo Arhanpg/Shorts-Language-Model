@@ -1,4 +1,4 @@
-"""Windows-friendly v4.1.3 feature extraction with durable resume and GitHub publishing."""
+"""Windows-friendly local-first feature extraction with durable resume and optional publishing."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sqlite3
+import subprocess
 import tempfile
 import threading
 import time
@@ -30,16 +30,21 @@ from dotenv import load_dotenv
 from rich.console import Console
 from rich.table import Table
 
-from shorts_intelligence.discovery.downloader import DownloadError, download_candidate
+from shorts_intelligence.discovery.downloader import (
+    DownloadDeferredError,
+    DownloadError,
+    download_candidate,
+)
 from shorts_intelligence.discovery.models import DiscoveredCandidate
 from shorts_intelligence.fe_v4.ledger import StageLedger
 from shorts_intelligence.fe_v4.parallel import iter_parallel_results
 from shorts_intelligence.fe_v4.pipeline import extract_v4
 from shorts_intelligence.fe_v4.training_export import build_training_views
+from shorts_intelligence.telemetry.asr import shutdown_persistent_asr_worker
 
 features_app = typer.Typer(
     name="features",
-    help="Extract local Shorts/Reels features and publish each clip to a private GitHub repository.",
+    help="Extract local Shorts/Reels features; save on this computer or publish when explicitly enabled.",
     no_args_is_help=True,
 )
 console = Console()
@@ -399,8 +404,9 @@ class GitHubFeaturePublisher:
                     )
                 if login:
                     raise RuntimeError(
-                        f"GitHub authenticated this token as @{login}, but it cannot see "
-                        f"{self.repository}. This is not a token-format problem. Confirm the "
+                        f"GitHub returned HTTP 404 for {self.repository}. It authenticated "
+                        f"this token as @{login}, but it cannot see {self.repository}. "
+                        "This is not a token-format problem. Confirm the "
                         "repository exists at the exact owner/name, then edit the fine-grained "
                         "token and set Repository access to 'Only select repositories' with "
                         f"{self.repository.split('/', 1)[1]} selected (or use a classic PAT "
@@ -922,6 +928,125 @@ def _append_jsonl(path: Path, payload: dict[str, Any]) -> None:
         os.fsync(stream.fileno())
 
 
+def _should_process_item(
+    item_status: str | None,
+    *,
+    retry_failed: bool,
+    reprocess_completed: bool,
+    pending_publish: bool,
+) -> bool:
+    if pending_publish or item_status == "pending_publish":
+        return False
+    if item_status == "completed" and not reprocess_completed:
+        return False
+    return not (item_status == "failed" and not retry_failed)
+
+
+def _backup_local_output(output_dir: Path) -> Path | None:
+    """Move an existing output folder aside before a replacement attempt."""
+    output_dir = output_dir.expanduser().resolve()
+    backup_dir = output_dir.with_name(f".{output_dir.name}.reprocess-backup")
+    if backup_dir.exists():
+        if output_dir.exists():
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        else:
+            backup_dir.replace(output_dir)
+    if not output_dir.exists():
+        return None
+    backup_dir.parent.mkdir(parents=True, exist_ok=True)
+    output_dir.replace(backup_dir)
+    return backup_dir
+
+
+def _recover_local_output_backups(output_root: Path) -> int:
+    """Restore a previous bundle if a process exited before replacement finished."""
+    if not output_root.exists():
+        return 0
+    recovered = 0
+    for backup_dir in output_root.glob("*/.*.reprocess-backup"):
+        name = backup_dir.name
+        suffix = ".reprocess-backup"
+        if not name.startswith(".") or not name.endswith(suffix):
+            continue
+        output_dir = backup_dir.with_name(name[1:-len(suffix)])
+        try:
+            manifest_path = output_dir / "local-run-manifest.json"
+            complete_manifest = False
+            if output_dir.exists() and manifest_path.is_file():
+                try:
+                    manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    complete_manifest = (
+                        isinstance(manifest_data, dict)
+                        and manifest_data.get("schema_version") == "shortslm.local-feature-manifest.v1"
+                    )
+                except (OSError, ValueError):
+                    complete_manifest = False
+
+            if complete_manifest:
+                if not _remove_local_tree(backup_dir):
+                    console.print(
+                        f"[yellow]Could not remove previous feature backup yet:[/yellow] {backup_dir}"
+                    )
+            else:
+                if output_dir.exists() and not _remove_local_tree(output_dir):
+                    console.print(
+                        f"[yellow]Could not replace partial feature output during recovery:[/yellow] {output_dir}"
+                    )
+                    continue
+                backup_dir.replace(output_dir)
+                recovered += 1
+        except OSError as exc:
+            console.print(
+                f"[yellow]Could not recover interrupted local feature backup:[/yellow] {backup_dir} — {exc}"
+            )
+    return recovered
+
+
+def _restore_local_output(output_dir: Path, backup_dir: Path | None) -> None:
+    if backup_dir is None or not backup_dir.exists():
+        return
+    output_dir = output_dir.expanduser().resolve()
+    if output_dir.exists():
+        shutil.rmtree(output_dir, ignore_errors=True)
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    backup_dir.replace(output_dir)
+
+
+def _discard_local_backup(backup_dir: Path | None) -> None:
+    if backup_dir is not None and backup_dir.exists():
+        shutil.rmtree(backup_dir, ignore_errors=True)
+
+
+def _copy_local_artifacts(
+    files: dict[str, Path],
+    output_dir: Path,
+) -> list[str]:
+    """Copy upload-shaped artifacts into a tidy local tree without duplicate training views."""
+    root = output_dir.expanduser().resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    local_files: list[str] = []
+
+    for remote_name, source_path in sorted(files.items()):
+        source_resolved = source_path.resolve()
+        try:
+            relative_source = source_resolved.relative_to(root)
+        except ValueError:
+            relative_source = None
+
+        # build_training_views already writes one canonical copy under this directory.
+        if relative_source and relative_source.parts[:1] == ("training_views",):
+            local_files.append(relative_source.as_posix())
+            continue
+
+        target_path = root / Path(remote_name).name
+        if source_resolved != target_path.resolve():
+            shutil.copy2(source_resolved, target_path)
+        if target_path.name != "upload.fe-v4.json":
+            local_files.append(target_path.name)
+
+    return sorted(set(local_files))
+
+
 class LocalFeatureRunner:
     def __init__(
         self, *, input_dir: Path, limit: int, platform: str,
@@ -933,6 +1058,7 @@ class LocalFeatureRunner:
         ocr_max_frames: int, local_only: bool = False,
         output_dir: Path | None = None, ocr_device: str = "auto",
         retry_failed: bool = False,
+        reprocess_completed: bool = False,
         instagram_session_username: str | None = None,
         instagram_session_file: Path | None = None, dry_run: bool = False,
     ):
@@ -955,6 +1081,7 @@ class LocalFeatureRunner:
         self.output_dir = (output_dir or (self.state_root / "local_feature_outputs")).expanduser().resolve()
         if self.local_only:
             self.output_dir.mkdir(parents=True, exist_ok=True)
+        self._reprocess_backups: dict[tuple[str, str], tuple[Path, Path]] = {}
         self.asr_model = asr_model
         self.device_option = device
         self.asr_timeout_seconds = asr_timeout_seconds
@@ -963,6 +1090,7 @@ class LocalFeatureRunner:
         self.max_file_size_mb = max_file_size_mb
         self.ocr_max_frames = ocr_max_frames
         self.retry_failed = retry_failed
+        self.reprocess_completed = reprocess_completed
         self.instagram_session_username = instagram_session_username
         self.instagram_session_file = instagram_session_file
         self.dry_run = dry_run
@@ -979,7 +1107,31 @@ class LocalFeatureRunner:
         self.ledger = StageLedger(self.state_root / "fe_v4_stage_ledger.sqlite3")
 
     def close(self) -> None:
-        self.store.close()
+        try:
+            for output_dir, backup_dir in list(self._reprocess_backups.values()):
+                _restore_local_output(output_dir, backup_dir)
+            self._reprocess_backups.clear()
+            self.store.close()
+        finally:
+            shutdown_persistent_asr_worker()
+
+    def _backup_existing_output(self, item: URLItem) -> None:
+        if not self.local_only:
+            return
+        output_dir = self.output_dir / item.platform / item.media_id
+        backup_dir = _backup_local_output(output_dir)
+        if backup_dir is not None:
+            self._reprocess_backups[item.key] = (output_dir, backup_dir)
+
+    def _restore_existing_output(self, item: URLItem) -> None:
+        previous = self._reprocess_backups.pop(item.key, None)
+        if previous is not None:
+            _restore_local_output(*previous)
+
+    def _discard_existing_output_backup(self, item: URLItem) -> None:
+        previous = self._reprocess_backups.pop(item.key, None)
+        if previous is not None:
+            _discard_local_backup(previous[1])
 
     def _cleanup_completed_outputs(self) -> int:
         """Finish local cleanup interrupted after a remote upload was confirmed."""
@@ -1115,6 +1267,7 @@ class LocalFeatureRunner:
             asr_compute_type="int8_float16" if self.devices["asr_device"] == "cuda" else "int8",
             asr_timeout_seconds=self.asr_timeout_seconds,
             asr_cpu_threads=self.cpu_threads,
+            persistent_asr_worker=True,
             enable_asr=True, enable_audio_analysis=True, enable_ocr=True,
             ocr_max_frames=self.ocr_max_frames,
             ocr_confidence_threshold=0.50,
@@ -1227,6 +1380,13 @@ class LocalFeatureRunner:
         return record, output_dir
 
     def run(self) -> dict[str, Any]:
+        if self.local_only:
+            recovered_backups = _recover_local_output_backups(self.output_dir)
+            if recovered_backups:
+                console.print(
+                    f"[yellow]Restored {recovered_backups:,} previous feature bundle(s) "
+                    "after an interrupted reprocessing run.[/yellow]"
+                )
         cleaned_after_prior_run = 0 if self.local_only else self._cleanup_completed_outputs()
         if cleaned_after_prior_run:
             console.print(
@@ -1270,7 +1430,10 @@ class LocalFeatureRunner:
             recovered = pending_failures = 0
 
         current_states = self.store.states()
-        skipped_completed = sum(1 for item in inventory if current_states.get(item.key) == "completed")
+        skipped_completed = sum(
+            1 for item in inventory
+            if current_states.get(item.key) == "completed" and not self.reprocess_completed
+        )
         skipped_failed = sum(
             1 for item in inventory
             if current_states.get(item.key) == "failed" and not self.retry_failed
@@ -1282,13 +1445,17 @@ class LocalFeatureRunner:
         selected: list[URLItem] = []
         for item in inventory:
             item_status = current_states.get(item.key)
-            if item_status == "completed" or item.key in pending_keys:
-                continue
-            if item_status == "failed" and not self.retry_failed:
+            if not _should_process_item(
+                item_status,
+                retry_failed=self.retry_failed,
+                reprocess_completed=self.reprocess_completed,
+                pending_publish=item.key in pending_keys,
+            ):
                 continue
             if (
                 remote_tree_truncated
                 and self.publisher is not None
+                and not self.reprocess_completed
                 and len(selected) < self.limit
                 and self.publisher.has_feature(item.platform, item.media_id)
             ):
@@ -1318,6 +1485,7 @@ class LocalFeatureRunner:
             }
 
         for item in selected:
+            self._backup_existing_output(item)
             self.store.queue(item)
 
         results_queue: Queue[Any] = Queue(maxsize=max(2, self.feature_workers * 2))
@@ -1346,6 +1514,7 @@ class LocalFeatureRunner:
         download_finished = False
         completed_this_run = recovered
         failures = pending_failures
+        deferred_downloads = 0
         uploaded_bytes = 0
         started = time.monotonic()
 
@@ -1359,13 +1528,7 @@ class LocalFeatureRunner:
                     shutil.rmtree(download_dir, ignore_errors=True)
                     files = build_upload_files(item, record, output_dir, self.destination_prefix)
                     if self.local_only:
-                        local_files: list[str] = []
-                        for remote_name, source_path in sorted(files.items()):
-                            target_path = output_dir / Path(remote_name).name
-                            if source_path.resolve() != target_path.resolve():
-                                shutil.copy2(source_path, target_path)
-                            if target_path.name != "upload.fe-v4.json":
-                                local_files.append(target_path.name)
+                        local_files = _copy_local_artifacts(files, output_dir)
                         # Keep the sanitized, portable feature JSON as the canonical
                         # feature record while preserving raw extractor artifacts too.
                         feature_name = f"{item.media_id}{_FEATURE_SUFFIX}"
@@ -1386,9 +1549,11 @@ class LocalFeatureRunner:
                             "canonical_url": item.url,
                             "media_sha256": record.get("media", {}).get("sha256"),
                             "created_at": datetime.now(UTC).isoformat(),
-                            "feature_engine_version": "4.1.3",
-                            "runner_version": "4.1.5",
+                            "feature_engine_version": "4.1.5",
+                            "runner_version": "4.1.7",
                             "artifacts": sorted(set(local_files + [feature_name])),
+                            "training_views_directory": "training_views",
+                            "source_media_retained": False,
                             "rights": record.get("rights", {
                                 "status": "NOT_ASSESSED",
                                 "model_training_permitted": False,
@@ -1405,6 +1570,7 @@ class LocalFeatureRunner:
                             encoding="utf-8",
                         )
                         self.store.mark_local_completed(item, output_dir)
+                        self._discard_existing_output_backup(item)
                         feature_values = record.get("features", {})
 
                         def _local_value(name: str, values: dict[str, Any] = feature_values) -> Any:
@@ -1476,6 +1642,7 @@ class LocalFeatureRunner:
                     partial_root = self.output_dir if self.local_only else self.work_dir / "features"
                     partial_output_dir = partial_root / item.platform / item.media_id
                     shutil.rmtree(partial_output_dir, ignore_errors=True)
+                    self._restore_existing_output(item)
 
         try:
             with feature_pool:
@@ -1500,14 +1667,24 @@ class LocalFeatureRunner:
                         continue
                     item, downloaded, error = result
                     if error is not None:
-                        self.store.set_status(item, "failed", f"{type(error).__name__}: {error}")
+                        is_deferred = isinstance(error, DownloadDeferredError)
+                        state = "deferred" if is_deferred else "failed"
+                        stage = "download_deferred" if is_deferred else "download"
+                        self.store.set_status(item, state, f"{type(error).__name__}: {error}")
+                        self._restore_existing_output(item)
                         _append_jsonl(self.failed_log, {
                             "platform": item.platform, "media_id": item.media_id, "url": item.url,
-                            "stage": "download", "error": f"{type(error).__name__}: {error}",
+                            "stage": stage, "error": f"{type(error).__name__}: {error}",
                             "at": datetime.now(UTC).isoformat(),
                         })
-                        failures += 1
-                        console.print(f"[red]DOWNLOAD FAILED[/red] {item.media_id} — {error}")
+                        if is_deferred:
+                            deferred_downloads += 1
+                            console.print(
+                                f"[yellow]DOWNLOAD DEFERRED[/yellow] {item.media_id} — {error}"
+                            )
+                        else:
+                            failures += 1
+                            console.print(f"[red]DOWNLOAD FAILED[/red] {item.media_id} — {error}")
                         continue
                     media_path, download_dir = downloaded
                     self.store.set_status(item, "extracting")
@@ -1546,11 +1723,12 @@ class LocalFeatureRunner:
         elapsed = time.monotonic() - started
         report = {
             "schema_version": "shortslm.local-feature-run.v1",
-            "runner_version": "4.1.4",
-            "feature_engine_version": "4.1.3",
+            "runner_version": "4.1.7",
+            "feature_engine_version": "4.1.5",
             "input_dir": str(self.input_dir.resolve()),
             "mode": "local_only" if self.local_only else "github_publish",
             "output_directory": str(self.output_dir) if self.local_only else None,
+            "reprocess_completed": self.reprocess_completed,
             "destination_repo": self.publisher.repository if self.publisher else None,
             "destination_branch": self.publisher.branch if self.publisher else None,
             "destination_prefix": self.destination_prefix if self.publisher else None,
@@ -1559,9 +1737,27 @@ class LocalFeatureRunner:
             "selected_this_run": len(selected),
             "completed_this_run": completed_this_run,
             "failed_or_pending_this_run": failures,
+            "download_deferred_this_run": deferred_downloads,
             "download_workers": self.download_workers,
             "feature_workers": self.feature_workers,
             "devices": self.devices,
+            "inference_runtime": {
+                "asr_worker": "persistent_warm_worker",
+                "asr_timeout_seconds": self.asr_timeout_seconds,
+                "asr_model": self.asr_model,
+                "ocr_cache": "process_wide_lru_max_4_serialized_predictor",
+                "visual_sampling_fps": 2.0,
+                "visual_sampling_max_frames": 180,
+                "visual_sampling_policy": "adaptive_full_duration_at_2fps_target",
+                "visual_motion_method": "farneback_96x54_proxy",
+                "gpu_inference_concurrency": 1,
+            },
+            "youtube_download_policy": {
+                "serialized_extractor_sessions": True,
+                "sleep_requests_seconds": 0.75,
+                "sleep_before_download_seconds": [5.0, 10.0],
+                "optional_pot_provider": "bgutil-ytdlp-pot-provider",
+            },
             "elapsed_seconds": round(elapsed, 2),
             "new_videos_published": 0 if self.local_only else max(0, completed_this_run - recovered),
             "new_videos_saved_locally": max(0, completed_this_run - recovered) if self.local_only else 0,
@@ -1589,6 +1785,7 @@ class LocalFeatureRunner:
             ("Selected this run", f"{len(selected):,}"),
             ("Saved locally this run" if self.local_only else "Published this run", f"{completed_this_run:,}"),
             ("Failures/pending uploads" if not self.local_only else "Failures", f"{failures:,}"),
+            ("Deferred by source limit", f"{deferred_downloads:,}"),
             ("Elapsed", f"{elapsed/60:.1f} min"),
             ("Throughput", f"{report['videos_per_hour']:.1f} videos/hour"),
         ]:
@@ -1826,6 +2023,10 @@ def run_local_features(
         False, "--retry-failed",
         help="Include URLs previously marked failed in the next batch.",
     ),
+    reprocess_completed: bool = typer.Option(
+        False, "--reprocess-completed",
+        help="Re-download and rebuild feature outputs for URLs already marked completed.",
+    ),
     dry_run: bool = typer.Option(False, "--dry-run"),
 ) -> None:
     """Process the next N unique URLs, saving locally or publishing when explicitly configured."""
@@ -1870,6 +2071,7 @@ def run_local_features(
             ocr_max_frames=ocr_max_frames,
             ocr_device=ocr_device,
             retry_failed=retry_failed,
+            reprocess_completed=reprocess_completed,
             instagram_session_username=instagram_session_username,
             instagram_session_file=instagram_session_file, dry_run=dry_run,
         )

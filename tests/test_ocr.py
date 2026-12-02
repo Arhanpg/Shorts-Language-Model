@@ -4,6 +4,7 @@ import sys
 from types import ModuleType, SimpleNamespace
 
 import numpy as np
+import pytest
 
 from shorts_intelligence.schemas import FrameEvidence, OCRSpan
 from shorts_intelligence.telemetry.ocr import run_ocr
@@ -92,7 +93,7 @@ def test_paddleocr_v3_batches_frames_and_reuses_engine(monkeypatch):
     fake_paddleocr.PaddleOCR = FakePaddleOCR
     monkeypatch.setitem(sys.modules, "paddle", fake_paddle)
     monkeypatch.setitem(sys.modules, "paddleocr", fake_paddleocr)
-    ocr_module._ENGINE_LOCAL.engines = {}
+    ocr_module._ENGINE_CACHE.clear()
 
     frames = [
         (
@@ -179,3 +180,39 @@ def test_normalized_box_union_area_does_not_double_count_overlaps():
     ])
 
     assert abs(area - 0.375) < 1e-9
+
+
+
+@pytest.fixture(autouse=True)
+def _reset_process_ocr_cache():
+    from shorts_intelligence.telemetry import ocr as ocr_module
+
+    with ocr_module._ENGINE_CACHE_LOCK:
+        ocr_module._ENGINE_CACHE.clear()
+    yield
+
+
+
+def test_process_wide_ocr_cache_is_shared_between_threads():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from shorts_intelligence.telemetry import ocr as ocr_module
+
+    constructor_calls = []
+
+    class FakeEngine:
+        pass
+
+    def factory(**_options):
+        constructor_calls.append(1)
+        return FakeEngine()
+
+    def load_engine(_):
+        return ocr_module._cached_paddle_engine(factory, {"device": "cpu", "lang": "en"})
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(load_engine, range(8)))
+
+    assert len(constructor_calls) == 1
+    assert len({id(engine) for engine, _version, _hit in results}) == 1
+    assert sum(cache_hit for _engine, _version, cache_hit in results) == 7

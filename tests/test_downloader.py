@@ -6,6 +6,8 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 from shorts_intelligence.discovery.downloader import (
+    DownloadDeferredError,
+    DownloadError,
     _download_instagram,
     _download_with_ytdlp,
     _safe_attribute,
@@ -70,6 +72,9 @@ def test_downloader_prefers_node_runtime_when_node_is_available(monkeypatch, tmp
     assert captured["options"]["js_runtimes"] == {
         "node": {"path": node_path}
     }
+    assert captured["options"]["sleep_requests"] == 0.75
+    assert captured["options"]["sleep_interval"] == 5.0
+    assert captured["options"]["max_sleep_interval"] == 10.0
     assert candidate.title == "A surprising short"
     assert candidate.creator == "ExampleCreator"
     assert candidate.view_count == 123456
@@ -180,3 +185,66 @@ def test_unavailable_optional_instagram_metadata_is_recorded_not_fatal():
     assert candidate.metadata["metadata_warnings"] == [
         "Optional Instaloader field likes unavailable: RuntimeError."
     ]
+
+
+
+def test_youtube_bot_check_fails_fast_with_actionable_message(monkeypatch, tmp_path):
+    from shorts_intelligence.discovery import downloader as downloader_module
+
+    downloader_module._YOUTUBE_ACCESS_BLOCKED.clear()
+    candidate = DiscoveredCandidate(
+        platform="youtube",
+        source_id="AbCdEf12345",
+        canonical_url="https://www.youtube.com/shorts/AbCdEf12345",
+        short_format_status="confirmed",
+    )
+
+    class FakeYoutubeDL:
+        def __init__(self, _options):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def extract_info(self, _url, download=True):
+            raise RuntimeError("HTTP Error 429: Too Many Requests; Sign in to confirm you're not a bot")
+
+    module = ModuleType("yt_dlp")
+    module.YoutubeDL = FakeYoutubeDL
+    monkeypatch.setitem(sys.modules, "yt_dlp", module)
+
+    try:
+        _download_with_ytdlp(candidate, tmp_path)
+    except DownloadError as exc:
+        assert isinstance(exc, DownloadDeferredError)
+        message = str(exc)
+        assert "refused this anonymous request" in message
+        assert "paused further YouTube requests" in message
+        assert "PO-token" in message
+    else:
+        raise AssertionError("YouTube bot-check failures must be surfaced as DownloadError.")
+
+    assert downloader_module._YOUTUBE_ACCESS_BLOCKED.is_set()
+
+    class MustNotStartAnotherYoutubeDL:
+        def __init__(self, _options):
+            raise AssertionError("The run-level YouTube circuit breaker should stop new sessions.")
+
+    module.YoutubeDL = MustNotStartAnotherYoutubeDL
+    second_candidate = DiscoveredCandidate(
+        platform="youtube",
+        source_id="ZyXwVu98765",
+        canonical_url="https://www.youtube.com/shorts/ZyXwVu98765",
+        short_format_status="confirmed",
+    )
+    try:
+        _download_with_ytdlp(second_candidate, tmp_path)
+    except DownloadError as exc:
+        assert isinstance(exc, DownloadDeferredError)
+        assert "paused for this run" in str(exc)
+    else:
+        raise AssertionError("The run-level YouTube circuit breaker should reject later URLs.")
+    downloader_module._YOUTUBE_ACCESS_BLOCKED.clear()

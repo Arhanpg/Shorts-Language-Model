@@ -268,6 +268,7 @@ def _persistent_transcription_worker(connection: Any) -> None:
     adapter_key: tuple[Any, ...] | None = None
     direct_engine = None
     direct_key: tuple[Any, ...] | None = None
+    direct_engine_device: str | None = None
 
     def close_adapter() -> None:
         nonlocal adapter, adapter_key
@@ -280,9 +281,10 @@ def _persistent_transcription_worker(connection: Any) -> None:
         adapter_key = None
 
     def close_direct() -> None:
-        nonlocal direct_engine, direct_key
+        nonlocal direct_engine, direct_key, direct_engine_device
         direct_engine = None
         direct_key = None
+        direct_engine_device = None
 
     try:
         while True:
@@ -314,11 +316,28 @@ def _persistent_transcription_worker(connection: Any) -> None:
                             compute_type=compute_type,
                         )
                         adapter_key = key
-                    except ImportError:
+                    except Exception as exc:
+                        logger.warning(
+                            "VidTrace persistent ASR initialization failed; "
+                            "falling back to direct faster-whisper: %s: %s",
+                            type(exc).__name__, exc,
+                        )
+                        adapter = None
+                        adapter_key = None
+
+                if adapter is not None:
+                    try:
+                        raw, metadata = adapter.transcribe(audio_path)
+                    except Exception as exc:
+                        logger.warning(
+                            "VidTrace persistent ASR inference failed; "
+                            "falling back to direct faster-whisper: %s: %s",
+                            type(exc).__name__, exc,
+                        )
+                        close_adapter()
                         adapter = None
 
                 if adapter is not None:
-                    raw, metadata = adapter.transcribe(audio_path)
                     detected = metadata.get("language") or language
                     probability = metadata.get("language_probability")
                     converted = _convert_segments(raw, detected, probability)
@@ -373,10 +392,10 @@ def _persistent_transcription_worker(connection: Any) -> None:
                             })
                         try:
                             direct_engine = WhisperModel(model_name, **options)
+                            direct_engine_device = actual_device
                         except Exception:
                             if actual_device != "cuda":
                                 raise
-                            actual_device, actual_compute = "cpu-fallback", "int8"
                             options = {"device": "cpu", "compute_type": "int8"}
                             if cpu_threads is not None:
                                 options.update({
@@ -384,11 +403,17 @@ def _persistent_transcription_worker(connection: Any) -> None:
                                     "num_workers": 1,
                                 })
                             direct_engine = WhisperModel(model_name, **options)
+                            direct_engine_device = "cpu-fallback"
                         direct_key = direct_key_candidate
-                    def run_direct(vad_filter: bool):
-                        iterator, info = direct_engine.transcribe(
-                            str(audio_path),
-                            language=language,
+                    def run_direct(
+                        vad_filter: bool,
+                        engine: Any,
+                        source_path: Path,
+                        selected_language: str | None,
+                    ):
+                        iterator, info = engine.transcribe(
+                            str(source_path),
+                            language=selected_language,
                             task="transcribe",
                             beam_size=3,
                             vad_filter=vad_filter,
@@ -397,18 +422,39 @@ def _persistent_transcription_worker(connection: Any) -> None:
                             temperature=0.0,
                         )
                         return list(iterator), info
-                    raw, info = run_direct(True)
+                    try:
+                        raw, info = run_direct(True, direct_engine, audio_path, language)
+                    except Exception as exc:
+                        if direct_engine_device != "cuda":
+                            raise
+                        logger.warning(
+                            "Persistent CUDA ASR inference failed; rebuilding on CPU: %s",
+                            exc,
+                        )
+                        close_direct()
+                        fallback_options: dict[str, Any] = {
+                            "device": "cpu",
+                            "compute_type": "int8",
+                        }
+                        if cpu_threads is not None:
+                            fallback_options.update({
+                                "cpu_threads": max(1, int(cpu_threads)),
+                                "num_workers": 1,
+                            })
+                        direct_engine = WhisperModel(model_name, **fallback_options)
+                        direct_engine_device = "cpu-fallback"
+                        direct_key = direct_key_candidate
+                        raw, info = run_direct(True, direct_engine, audio_path, language)
                     retry_used = False
                     if not raw:
-                        raw, info = run_direct(False)
+                        raw, info = run_direct(False, direct_engine, audio_path, language)
                         retry_used = True
                     detected = getattr(info, "language", None) or language
                     probability = getattr(info, "language_probability", None)
                     converted = _convert_segments(
                         raw, detected, probability, vad_retry_used=retry_used
                     )
-                    actual_device = "cuda" if device in {"cuda", "auto"} else "cpu"
-                    engine_name = f"faster-whisper-{actual_device}"
+                    engine_name = f"faster-whisper-{direct_engine_device or device}"
                     if retry_used:
                         engine_name += "-vad-disabled-retry"
                     if retry_used and not converted:

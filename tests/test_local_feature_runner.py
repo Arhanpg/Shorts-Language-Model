@@ -14,13 +14,52 @@ from shorts_intelligence.fe_v4.local_runner import (
     GitHubFeaturePublisher,
     LocalFeatureStore,
     URLItem,
+    _backup_local_output,
+    _copy_local_artifacts,
+    _discard_local_backup,
+    _recover_local_output_backups,
     _resolve_github_token,
+    _restore_local_output,
+    _should_process_item,
     build_upload_files,
     build_vlm_annotation_template,
     canonicalize_url,
     detect_local_devices,
     load_url_inventory,
 )
+
+
+def test_completed_items_are_reprocessed_only_with_explicit_flag():
+    assert not _should_process_item(
+        "completed",
+        retry_failed=False,
+        reprocess_completed=False,
+        pending_publish=False,
+    )
+    assert _should_process_item(
+        "completed",
+        retry_failed=False,
+        reprocess_completed=True,
+        pending_publish=False,
+    )
+    assert not _should_process_item(
+        "pending_publish",
+        retry_failed=True,
+        reprocess_completed=True,
+        pending_publish=False,
+    )
+    assert not _should_process_item(
+        "failed",
+        retry_failed=False,
+        reprocess_completed=True,
+        pending_publish=False,
+    )
+    assert _should_process_item(
+        "failed",
+        retry_failed=True,
+        reprocess_completed=False,
+        pending_publish=False,
+    )
 
 
 def test_canonicalize_youtube_and_instagram_links():
@@ -111,6 +150,8 @@ def test_build_upload_files_removes_local_absolute_paths(tmp_path):
         feature_remote,
         "personal_pilot/features_v4_1_3/instagram/IG000001.sfdl.json",
         "personal_pilot/features_v4_1_3/instagram/IG000001.tier-a.parquet",
+        "personal_pilot/features_v4_1_3/instagram/IG000001.training-manifest.json",
+        "personal_pilot/features_v4_1_3/instagram/IG000001.training-vlm.jsonl",
     }
     assert "path" not in payload["artifacts"]["tier_a"]
     assert "path" not in payload["artifacts"]["tier_b"]
@@ -280,6 +321,7 @@ def test_local_cli_feature_commands_are_registered():
     assert "--limit" in option_names
     assert "--github-token" in option_names
     assert "--github-token-prompt" in option_names
+    assert "--reprocess-completed" in option_names
 
     destination_command = features_command.commands["check-destination"]
     destination_options = {
@@ -308,6 +350,8 @@ def test_publisher_explains_private_repository_404_without_downloads():
             self.calls.append((method, url, kwargs))
             if method == "GET" and url.endswith("/repos/Arhanpg/ShortsLM-Personal-Features/"):
                 return FakeResponse(404, {"message": "Not Found"})
+            if method == "GET" and url.endswith("/user"):
+                return FakeResponse(200, {"login": "Arhanpg"})
             raise AssertionError("Validation must stop before branch access.")
 
     try:
@@ -558,3 +602,111 @@ def test_local_only_cli_exposes_output_and_does_not_require_github_options():
     }
     assert "--local-only" in option_names
     assert "--output-dir" in option_names
+
+
+
+def test_local_artifact_materialization_keeps_training_views_only_in_subdirectory(tmp_path):
+    output_dir = tmp_path / "clip"
+    training_dir = output_dir / "training_views"
+    training_dir.mkdir(parents=True)
+    training = training_dir / "training_asr.jsonl"
+    training.write_text('{"transcript":"machine output"}\n', encoding="utf-8")
+    sfdl = output_dir / "extract.sfdl.json"
+    sfdl.write_text("{}", encoding="utf-8")
+    upload_feature = output_dir / "upload.fe-v4.json"
+    upload_feature.write_text("{}", encoding="utf-8")
+
+    copied = _copy_local_artifacts(
+        {
+            "remote/clip.training-asr.jsonl": training,
+            "remote/clip.sfdl.json": sfdl,
+            "remote/clip.fe-v4.json": upload_feature,
+        },
+        output_dir,
+    )
+
+    assert "training_views/training_asr.jsonl" in copied
+    assert "clip.training-asr.jsonl" not in copied
+    assert not (output_dir / "clip.training-asr.jsonl").exists()
+    assert (output_dir / "clip.sfdl.json").is_file()
+    assert (output_dir / "clip.fe-v4.json").is_file()
+    assert "upload.fe-v4.json" not in copied
+
+
+
+def test_reprocess_backup_restores_previous_bundle_after_failure(tmp_path):
+    output_dir = tmp_path / "instagram" / "clip-1"
+    output_dir.mkdir(parents=True)
+    (output_dir / "clip-1.fe-v4.json").write_text("old-good-output", encoding="utf-8")
+
+    backup_dir = _backup_local_output(output_dir)
+
+    assert backup_dir is not None
+    assert not output_dir.exists()
+    assert (backup_dir / "clip-1.fe-v4.json").read_text(encoding="utf-8") == "old-good-output"
+
+    output_dir.mkdir(parents=True)
+    (output_dir / "partial.json").write_text("partial-new-output", encoding="utf-8")
+    _restore_local_output(output_dir, backup_dir)
+
+    assert (output_dir / "clip-1.fe-v4.json").read_text(encoding="utf-8") == "old-good-output"
+    assert not (output_dir / "partial.json").exists()
+    assert not backup_dir.exists()
+
+
+def test_reprocess_backup_is_discarded_only_after_success(tmp_path):
+    output_dir = tmp_path / "youtube" / "clip-2"
+    output_dir.mkdir(parents=True)
+    (output_dir / "clip-2.fe-v4.json").write_text("old-output", encoding="utf-8")
+
+    backup_dir = _backup_local_output(output_dir)
+    assert backup_dir is not None
+
+    output_dir.mkdir(parents=True)
+    (output_dir / "clip-2.fe-v4.json").write_text("new-output", encoding="utf-8")
+    _discard_local_backup(backup_dir)
+
+    assert (output_dir / "clip-2.fe-v4.json").read_text(encoding="utf-8") == "new-output"
+    assert not backup_dir.exists()
+
+
+
+def test_recover_interrupted_reprocess_restores_previous_output(tmp_path):
+    output_root = tmp_path / "features"
+    platform_dir = output_root / "instagram"
+    platform_dir.mkdir(parents=True)
+    backup_dir = platform_dir / ".clip-1.reprocess-backup"
+    backup_dir.mkdir()
+    (backup_dir / "clip-1.fe-v4.json").write_text("previous-good-output", encoding="utf-8")
+    partial_output = platform_dir / "clip-1"
+    partial_output.mkdir()
+    (partial_output / "partial.json").write_text("interrupted-output", encoding="utf-8")
+
+    recovered = _recover_local_output_backups(output_root)
+
+    assert recovered == 1
+    assert (partial_output / "clip-1.fe-v4.json").read_text(encoding="utf-8") == "previous-good-output"
+    assert not (partial_output / "partial.json").exists()
+    assert not backup_dir.exists()
+
+
+def test_recover_interrupted_reprocess_keeps_complete_new_bundle(tmp_path):
+    output_root = tmp_path / "features"
+    platform_dir = output_root / "youtube"
+    platform_dir.mkdir(parents=True)
+    backup_dir = platform_dir / ".clip-2.reprocess-backup"
+    backup_dir.mkdir()
+    (backup_dir / "clip-2.fe-v4.json").write_text("previous-output", encoding="utf-8")
+    output_dir = platform_dir / "clip-2"
+    output_dir.mkdir()
+    (output_dir / "clip-2.fe-v4.json").write_text("new-output", encoding="utf-8")
+    (output_dir / "local-run-manifest.json").write_text(
+        json.dumps({"schema_version": "shortslm.local-feature-manifest.v1"}),
+        encoding="utf-8",
+    )
+
+    recovered = _recover_local_output_backups(output_root)
+
+    assert recovered == 0
+    assert (output_dir / "clip-2.fe-v4.json").read_text(encoding="utf-8") == "new-output"
+    assert not backup_dir.exists()
