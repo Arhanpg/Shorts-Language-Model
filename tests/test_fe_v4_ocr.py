@@ -86,7 +86,7 @@ def test_unknown_ocr_language_is_marked_unsupported():
 def test_missing_ocr_language_uses_shared_small_multilingual_profile():
     language, version, note = ocr_module.resolve_ocr_language(None)
     assert language is None
-    assert version == "PP-OCRv6_small"
+    assert version == "PP-OCRv5_multilingual"
     assert "language unavailable" in note
     assert "PP-OCRv6 small covers English" in note
     assert "review visible text manually" in note
@@ -189,12 +189,12 @@ def test_unsupported_script_skips_frame_sampling_and_ocr_inference(
 
 def test_chinese_japanese_and_korean_language_aliases_use_the_correct_recognizers():
     expected = {
-        "Chinese": ("ch", "PP-OCRv6_small"),
-        "zh-CN": ("ch", "PP-OCRv6_small"),
-        "Traditional Chinese": ("chinese_cht", "PP-OCRv6_small"),
-        "Japanese": ("japan", "PP-OCRv6_small"),
-        "ja": ("japan", "PP-OCRv6_small"),
-        "Korean": ("ko", "PP-OCRv3_korean"),
+        "Chinese": ("ch", "PP-OCRv5_multilingual"),
+        "zh-CN": ("ch", "PP-OCRv5_multilingual"),
+        "Traditional Chinese": ("chinese_cht", "PP-OCRv5_multilingual"),
+        "Japanese": ("japan", "PP-OCRv5_multilingual"),
+        "ja": ("japan", "PP-OCRv5_multilingual"),
+        "Korean": ("ko", "PP-OCRv5_korean"),
     }
     for source_language, expected_route in expected.items():
         language, version, note = ocr_module.resolve_ocr_language(source_language)
@@ -206,6 +206,6 @@ def test_chinese_japanese_and_korean_language_aliases_use_the_correct_recognizer
 def test_portuguese_ocr_uses_shared_small_profile():
     language, version, note = ocr_module.resolve_ocr_language("pt-BR")
     assert language == "pt"
-    assert version == "PP-OCRv6_small"
+    assert version == "PP-OCRv5_multilingual"
     assert note is not None
     assert "Human-review OCR spans" in note
