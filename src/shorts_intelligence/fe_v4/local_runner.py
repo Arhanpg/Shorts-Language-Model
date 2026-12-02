@@ -1,4 +1,4 @@
-"""Windows-friendly v4.1.3 feature extraction with durable resume and GitHub publishing."""
+"""Windows-friendly local-first feature extraction with durable resume and optional publishing."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ from shorts_intelligence.telemetry.asr import shutdown_persistent_asr_worker
 
 features_app = typer.Typer(
     name="features",
-    help="Extract local Shorts/Reels features and publish each clip to a private GitHub repository.",
+    help="Extract local Shorts/Reels features; save on this computer or publish when explicitly enabled.",
     no_args_is_help=True,
 )
 console = Console()
