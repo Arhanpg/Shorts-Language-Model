@@ -22,7 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 audio = ["librosa>=0.10,<1", "faster-whisper>=1.0,<2", "av>=11,<19"]
-ocr = ["paddleocr>=3.7,<4"]
+ocr = ["paddleocr>=3.7,<4", "onnxruntime>=1.20,<2"]
 fe-v4 = ["pyarrow>=16,<24"]
 discovery = ["tubescrape==0.6.0", "yt-dlp[default]>=2026.11.23"]
 youtube-pot = ["bgutil-ytdlp-pot-provider==2.0.2"]
@@ -32,7 +32,7 @@ instagram-fallback = ["gallery-dl>=1.32"]
 vidtrace = [
   "vidtrace[whisper] @ git+https://github.com/Arhanpg/VidTrace.git@910c6d2add21079c0d26316b1b7a2862a8db50e9",
 ]
-all = ["librosa>=0.10,<1", "faster-whisper>=1.0,<2", "av>=11,<19", "paddleocr>=3.7,<4", "tubescrape==0.6.0", "ytscrape==2.2.0", "yt-dlp[default]>=2026.11.23", "playwright>=1.50,<2"]
+all = ["librosa>=0.10,<1", "faster-whisper>=1.0,<2", "av>=11,<19", "paddleocr>=3.7,<4", "onnxruntime>=1.20,<2", "tubescrape==0.6.0", "ytscrape==2.2.0", "yt-dlp[default]>=2026.11.23", "playwright>=1.50,<2"]
 dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11"]
 
 [project.scripts]
