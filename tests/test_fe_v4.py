@@ -214,3 +214,49 @@ def test_github_token_prompt_rejects_cli_token(monkeypatch):
 
     with pytest.raises(ValueError, match="either --github-token or --github-token-prompt"):
         _resolve_github_token("cli-token", "GH_TOKEN", prompt=True)
+
+
+def test_github_cli_token_source_uses_hidden_cli_output(monkeypatch):
+    from types import SimpleNamespace
+
+    from shorts_intelligence.fe_v4 import local_runner
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(returncode=0, stdout=" gh-token-value\\n", stderr="")
+
+    monkeypatch.setattr(local_runner.subprocess, "run", fake_run)
+
+    token = local_runner._resolve_github_token(
+        None, "GH_TOKEN", use_github_cli=True
+    )
+
+    assert token == "gh-token-value"
+    assert calls[0][0] == ["gh", "auth", "token", "--hostname", "github.com"]
+    assert calls[0][1]["capture_output"] is True
+    assert calls[0][1]["timeout"] == 15
+
+
+def test_github_cli_token_source_reports_missing_cli(monkeypatch):
+    from shorts_intelligence.fe_v4 import local_runner
+
+    def missing_cli(*_args, **_kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(local_runner.subprocess, "run", missing_cli)
+
+    with pytest.raises(RuntimeError, match="GitHub CLI"):
+        local_runner._resolve_github_token(
+            None, "GH_TOKEN", use_github_cli=True
+        )
+
+
+def test_token_sources_are_mutually_exclusive():
+    from shorts_intelligence.fe_v4.local_runner import _resolve_github_token
+
+    with pytest.raises(ValueError, match="Choose exactly one token source"):
+        _resolve_github_token(
+            "cli-token", "GH_TOKEN", use_github_cli=True
+        )

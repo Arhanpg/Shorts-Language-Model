@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sqlite3
 import tempfile
 import threading
@@ -1447,21 +1448,52 @@ class LocalFeatureRunner:
         return report
 
 
+def _github_cli_token() -> str:
+    """Read the authenticated github.com token from GitHub CLI without displaying it."""
+    try:
+        result = subprocess.run(
+            ["gh", "auth", "token", "--hostname", "github.com"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError(
+            "GitHub CLI (gh) was not found on PATH. Install GitHub CLI or use "
+            "--github-token-prompt / GH_TOKEN instead."
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("GitHub CLI timed out while retrieving its authentication token.") from exc
+    if result.returncode != 0:
+        raise RuntimeError(
+            "GitHub CLI could not return an authenticated token. Run "
+            "'gh auth login --hostname github.com' and verify with 'gh auth status'."
+        )
+    token = (result.stdout or "").strip()
+    if not token:
+        raise RuntimeError("GitHub CLI returned an empty token. Re-authenticate with 'gh auth login'.")
+    return token
+
+
 def _resolve_github_token(
     cli_token: str | None,
     token_env: str,
     *,
     prompt: bool = False,
+    use_github_cli: bool = False,
 ) -> str:
-    """Resolve a token without consulting stale environment values in prompt mode.
-
-    Explicit prompt mode always asks for fresh input. Otherwise, an explicit CLI
-    token wins over the configured environment variable.
-    """
+    """Resolve a token from one explicit source, never silently mixing credentials."""
+    selected_modes = sum((prompt, use_github_cli))
+    if selected_modes > 1 or (cli_token is not None and selected_modes):
+        raise ValueError(
+            "Choose exactly one token source: --github-token, --github-token-prompt, "
+            "--github-token-gh-cli, or the configured environment variable."
+        )
     if prompt:
-        if cli_token is not None:
-            raise ValueError("Use either --github-token or --github-token-prompt, not both.")
         return getpass.getpass("GitHub fine-grained token (input hidden): ").strip()
+    if use_github_cli:
+        return _github_cli_token()
     selected = cli_token if cli_token is not None else os.environ.get(token_env, "")
     return (selected or "").strip()
 
@@ -1478,6 +1510,10 @@ def check_feature_destination(
         False, "--github-token-prompt",
         help="Prompt for the token without echoing or putting it in shell history.",
     ),
+    github_token_gh_cli: bool = typer.Option(
+        False, "--github-token-gh-cli",
+        help="Read the authenticated github.com token from GitHub CLI (gh auth token).",
+    ),
     destination_repo: str = typer.Option(
         _DEFAULT_DESTINATION_REPO, "--destination-repo"
     ),
@@ -1489,7 +1525,10 @@ def check_feature_destination(
     """Verify token access to the private feature repository without downloading media."""
     try:
         token = _resolve_github_token(
-            github_token, token_env, prompt=github_token_prompt
+            github_token,
+            token_env,
+            prompt=github_token_prompt,
+            use_github_cli=github_token_gh_cli,
         )
     except ValueError as exc:
         console.print(f"[red]{exc}[/red]")
@@ -1537,6 +1576,11 @@ def run_local_features(
         "--github-token-prompt",
         help="Prompt for the token without echoing or putting it in shell history.",
     ),
+    github_token_gh_cli: bool = typer.Option(
+        False,
+        "--github-token-gh-cli",
+        help="Read the authenticated github.com token from GitHub CLI (gh auth token).",
+    ),
     asr_model: str = typer.Option("large-v3-turbo", "--asr-model"),
     device: Literal["auto", "cuda", "cpu"] = typer.Option("auto", "--device"),
     asr_timeout_seconds: int = typer.Option(300, "--asr-timeout-seconds", min=30, max=3600),
@@ -1559,7 +1603,10 @@ def run_local_features(
     """Process the next N unique URLs, publish each clip, then clean local media/features."""
     try:
         token = _resolve_github_token(
-            github_token, token_env, prompt=github_token_prompt
+            github_token,
+            token_env,
+            prompt=github_token_prompt,
+            use_github_cli=github_token_gh_cli,
         )
     except ValueError as exc:
         console.print(f"[red]{exc}[/red]")
