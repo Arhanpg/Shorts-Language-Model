@@ -1,3 +1,33 @@
+# Local-only laptop mode (v4.1.5)
+
+The runner now supports a local-only mode. It downloads and analyzes permitted YouTube Shorts/Instagram Reels on the Windows computer, does not resolve or validate a GitHub token, never contacts the GitHub API, and never publishes artifacts. Video-platform access is still required to acquire media.
+
+Default durable output root:
+
+`F:\Personal features\ShortsLM-Personal-Features\personal_pilot\Local features`
+
+Each processed item is stored under `<output-root>\<youtube|instagram>\<media-id>\`. The folder contains the sanitized feature JSON, SFDL JSON, optional Tier-A Parquet, VLM annotation template, task-specific training JSONL views, training manifest, and `local-run-manifest.json`. Extractor stage-cache files are retained with the per-video output.
+
+Local progress and stage checkpoints live under `<output-root>\.shortslm\`; temporary downloads and scratch files live under `<output-root>\.work\`. A URL is marked completed only after its durable output and manifest are written. Completed feature folders are never deleted by local-mode cleanup. Re-running with the same output root skips completed platform/media IDs and advances to the next uncompleted URLs. Temporary downloaded MP4s are deleted after successful extraction; source URL lists are never modified.
+
+Start with five videos:
+
+```powershell
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 5 --platform all --download-workers 2 --feature-workers 1 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only
+```
+
+After inspecting the quality, run the next 1,000:
+
+```powershell
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 1000 --platform all --download-workers 2 --feature-workers 1 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only
+```
+
+Use `--output-dir "F:\\somewhere\\else"` to override the default output root. Check progress with `shorts-lm features status --state-db "F:\\Personal features\\ShortsLM-Personal-Features\\personal_pilot\\Local features\\.shortslm\\local_features_v4_1_4.sqlite3"`.
+
+**Rights and training:** public accessibility does not grant permission to download, retain, redistribute, or use media for model training. The runner records rights as not assessed unless supported metadata says otherwise. Training views remain ineligible until permission and human-review gates are satisfied. Follow applicable platform terms, creator permissions, and local law.
+
+---
+
 # Local Windows ShortsLM Feature Extraction (v4.1.4)
 
 This is the native Windows CLI runner for the discovered YouTube Shorts and Instagram Reels URL lists. It does not use Google Colab.
