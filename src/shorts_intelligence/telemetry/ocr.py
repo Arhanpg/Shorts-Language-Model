@@ -34,11 +34,28 @@ _OCR_CPU_THREADS = max(4, min(6, (os.cpu_count() or 8) // 2))
 _OCR_RECOGNITION_BATCH_SIZE = 8
 
 
+def _freeze_cache_value(value: Any) -> Any:
+    """Convert nested model constructor options into deterministic hashable keys."""
+    if isinstance(value, dict):
+        return tuple(
+            (str(key), _freeze_cache_value(item))
+            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+        )
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_cache_value(item) for item in value)
+    if isinstance(value, set):
+        return tuple(sorted(_freeze_cache_value(item) for item in value))
+    return value
+
+
 def _cached_paddle_engine(
     factory: Any,
     options: dict[str, Any],
 ) -> tuple[Any, str, bool]:
-    key = tuple(sorted(options.items()))
+    key = tuple(
+        (name, _freeze_cache_value(value))
+        for name, value in sorted(options.items())
+    )
     with _ENGINE_CACHE_LOCK:
         cached = _ENGINE_CACHE.get(key)
         if cached is not None:
@@ -402,18 +419,26 @@ def run_ocr(
     actual_device = "gpu-0" if prefer_gpu and paddle_cuda_available else "cpu"
     init_started = time.perf_counter()
     try:
+        use_onnxruntime = actual_device == "cpu"
         constructor_options: dict[str, Any] = {
             "use_doc_orientation_classify": False,
             "use_doc_unwarping": False,
             "use_textline_orientation": False,
             "device": "gpu:0" if actual_device == "gpu-0" else "cpu",
-            "engine": "paddle_static",
+            "engine": "onnxruntime" if use_onnxruntime else "paddle_static",
             "text_detection_model_name": _OCR_DETECTION_MODEL,
             "text_recognition_model_name": _OCR_RECOGNITION_MODEL,
             "text_recognition_batch_size": _OCR_RECOGNITION_BATCH_SIZE,
-            "enable_mkldnn": actual_device == "cpu",
-            "cpu_threads": _OCR_CPU_THREADS,
         }
+        if use_onnxruntime:
+            constructor_options["engine_config"] = {
+                "device_type": "cpu",
+                "providers": ["CPUExecutionProvider"],
+                "intra_op_num_threads": _OCR_CPU_THREADS,
+                "inter_op_num_threads": 1,
+                "execution_mode": "sequential",
+                "graph_optimization_level": "ORT_ENABLE_ALL",
+            }
         engine, version, cache_hit = _cached_paddle_engine(
             PaddleOCR, constructor_options
         )
@@ -423,10 +448,11 @@ def run_ocr(
         ) from exc
     init_elapsed_ms = (time.perf_counter() - init_started) * 1000.0
 
-    # One compact, multilingual profile deliberately avoids downloading a separate
-    # server detector and a different recognizer for every language detected by ASR.
-    # Language remains attached to the evidence for QA; it does not fan out model caches.
+    # One compact profile avoids downloading a separate server detector and a
+    # different recognizer for each ASR language. CPU uses ONNX Runtime; explicitly
+    # requested GPU OCR uses Paddle Static and the same model weights.
     profile = "pp-ocrv6-small"
+    runtime = "onnxruntime" if actual_device == "cpu" else "paddle-static"
     spans = []
     inference_started = time.perf_counter()
     if version == "paddleocr-3":
@@ -472,20 +498,20 @@ def run_ocr(
 
     inference_elapsed_ms = (time.perf_counter() - inference_started) * 1000.0
     logger.info(
-        "OCR complete | profile=%s | device=%s | frames=%d | detections=%d "
-        "| cache_hit=%s | init_ms=%.1f | inference_ms=%.1f | one_dnn=%s | cpu_threads=%d",
+        "OCR complete | profile=%s | runtime=%s | device=%s | frames=%d | detections=%d "
+        "| cache_hit=%s | init_ms=%.1f | inference_ms=%.1f | cpu_threads=%d",
         profile,
+        runtime,
         actual_device,
         len(chosen),
         len(spans),
         cache_hit,
         init_elapsed_ms,
         inference_elapsed_ms,
-        actual_device == "cpu",
         _OCR_CPU_THREADS,
     )
     return (
         _enrich_ocr_spans(spans, chosen, confidence_threshold),
-        f"{version}-{profile}-{actual_device}-{'mkldnn' if actual_device == 'cpu' else 'gpu'}",
+        f"{version}-{profile}-{actual_device}-{runtime}",
     )
 
