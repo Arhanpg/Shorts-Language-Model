@@ -150,6 +150,21 @@ Useful controls:
 
 Processing resumes from a downloaded MP4 when ASR/OCR fails. The SQLite database keeps per-video download and processing state, checksums, output paths, attempts and errors. Start with 10 videos, then 100 and 300 after checking transcript and OCR quality.
 
+
+### Local-only feature extraction on Windows
+
+For laptop extraction without GitHub authentication or automated publishing, use the `--local-only` mode. All durable per-video artifacts are written to:
+
+`F:\Personal features\ShortsLM-Personal-Features\personal_pilot\Local features`
+
+Five-video smoke test:
+
+```powershell
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 5 --platform all --download-workers 2 --feature-workers 1 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only
+```
+
+After manually checking the JSON, ASR, OCR and training-view outputs, run the next 1,000 with the same command and `--limit 1000`. The local SQLite ledger skips completed IDs on subsequent runs. No GitHub token is read and no GitHub API request or push is made. Use `--output-dir` to change the destination. The MP4 scratch downloads are removed after successful extraction; generated feature artifacts and per-video manifests are retained.
+
 ## Local persistence and deduplication
 
 Default SQLite database: .shortslm/discovery.sqlite3. It is private and gitignored.

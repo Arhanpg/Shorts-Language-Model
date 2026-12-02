@@ -292,6 +292,17 @@ class LocalFeatureStore:
                 (commit_sha, now, now, item.platform, item.media_id),
             )
 
+    def mark_local_completed(self, item: URLItem, output_dir: Path) -> None:
+        """Mark a clip complete only after all durable local artifacts are written."""
+        now = datetime.now(UTC).isoformat()
+        with self._lock, self._db:
+            self._db.execute(
+                """UPDATE feature_jobs SET status='completed',commit_sha=NULL,
+                    local_output_dir=?,files_json=NULL,last_error=NULL,
+                    updated_at=?,completed_at=? WHERE platform=? AND media_id=?""",
+                (str(output_dir.resolve()), now, now, item.platform, item.media_id),
+            )
+
     def completed_outputs(self) -> list[sqlite3.Row]:
         with self._lock:
             return self._db.execute(
@@ -919,7 +930,8 @@ class LocalFeatureRunner:
         destination_branch: str, destination_prefix: str, token: str,
         asr_model: str, device: str, asr_timeout_seconds: int,
         cpu_threads: int, max_duration_seconds: float, max_file_size_mb: int,
-        ocr_max_frames: int, ocr_device: str = "auto",
+        ocr_max_frames: int, local_only: bool = False,
+        output_dir: Path | None = None, ocr_device: str = "auto",
         retry_failed: bool = False,
         instagram_session_username: str | None = None,
         instagram_session_file: Path | None = None, dry_run: bool = False,
@@ -939,6 +951,10 @@ class LocalFeatureRunner:
         self.state_root = self.state_db.parent
         self.failed_log = self.state_root / "local-feature-failures.jsonl"
         self.destination_prefix = destination_prefix.strip("/")
+        self.local_only = local_only
+        self.output_dir = (output_dir or (self.state_root / "local_feature_outputs")).expanduser().resolve()
+        if self.local_only:
+            self.output_dir.mkdir(parents=True, exist_ok=True)
         self.asr_model = asr_model
         self.device_option = device
         self.asr_timeout_seconds = asr_timeout_seconds
@@ -956,7 +972,7 @@ class LocalFeatureRunner:
             GitHubFeaturePublisher(
                 destination_repo, destination_branch, self.destination_prefix, token
             )
-            if token else None
+            if token and not self.local_only else None
         )
         self.store = LocalFeatureStore(self.state_db)
         self.gpu_semaphore = Semaphore(1)
@@ -1085,7 +1101,9 @@ class LocalFeatureRunner:
             raise
 
     def _extract_one(self, item: URLItem, media_path: Path) -> tuple[dict[str, Any], Path]:
-        output_dir = self.work_dir / "features" / item.platform / item.media_id
+        local_only = getattr(self, "local_only", False)
+        output_root = getattr(self, "output_dir", self.work_dir / "features") if local_only else self.work_dir / "features"
+        output_dir = output_root / item.platform / item.media_id
         output_dir.mkdir(parents=True, exist_ok=True)
         record = extract_v4(
             media_path, output_dir, platform=item.platform, media_id=item.media_id,
@@ -1209,7 +1227,7 @@ class LocalFeatureRunner:
         return record, output_dir
 
     def run(self) -> dict[str, Any]:
-        cleaned_after_prior_run = self._cleanup_completed_outputs()
+        cleaned_after_prior_run = 0 if self.local_only else self._cleanup_completed_outputs()
         if cleaned_after_prior_run:
             console.print(
                 f"[dim]Removed {cleaned_after_prior_run:,} completed feature directories left by an interrupted cleanup.[/dim]"
@@ -1257,7 +1275,7 @@ class LocalFeatureRunner:
             1 for item in inventory
             if current_states.get(item.key) == "failed" and not self.retry_failed
         )
-        pending_keys = {
+        pending_keys = set() if self.local_only else {
             (row["platform"], row["media_id"])
             for row in self.store.pending_publications()
         }
@@ -1340,6 +1358,68 @@ class LocalFeatureRunner:
                     # Feature extraction has finished; the MP4 is no longer needed.
                     shutil.rmtree(download_dir, ignore_errors=True)
                     files = build_upload_files(item, record, output_dir, self.destination_prefix)
+                    if self.local_only:
+                        local_files: list[str] = []
+                        for remote_name, source_path in sorted(files.items()):
+                            target_path = output_dir / Path(remote_name).name
+                            if source_path.resolve() != target_path.resolve():
+                                shutil.copy2(source_path, target_path)
+                            if target_path.name != "upload.fe-v4.json":
+                                local_files.append(target_path.name)
+                        # Keep the sanitized, portable feature JSON as the canonical
+                        # feature record while preserving raw extractor artifacts too.
+                        feature_name = f"{item.media_id}{_FEATURE_SUFFIX}"
+                        safe_feature = output_dir / feature_name
+                        feature_source = next(
+                            (path for remote, path in files.items() if remote.endswith(_FEATURE_SUFFIX)),
+                            None,
+                        )
+                        if feature_source is None:
+                            raise FileNotFoundError("Sanitized feature JSON was not built.")
+                        if feature_source.resolve() != safe_feature.resolve():
+                            shutil.copy2(feature_source, safe_feature)
+                        (output_dir / "upload.fe-v4.json").unlink(missing_ok=True)
+                        manifest = {
+                            "schema_version": "shortslm.local-feature-manifest.v1",
+                            "platform": item.platform,
+                            "media_id": item.media_id,
+                            "canonical_url": item.url,
+                            "media_sha256": record.get("media", {}).get("sha256"),
+                            "created_at": datetime.now(UTC).isoformat(),
+                            "feature_engine_version": "4.1.3",
+                            "runner_version": "4.1.5",
+                            "artifacts": sorted(set(local_files + [feature_name])),
+                            "rights": record.get("rights", {
+                                "status": "NOT_ASSESSED",
+                                "model_training_permitted": False,
+                            }),
+                            "training_eligibility": "NOT_APPROVED_PENDING_RIGHTS_AND_REVIEW",
+                            "note": (
+                                "Local extraction output only. Public availability does not "
+                                "grant permission to download, retain, redistribute, or train."
+                            ),
+                        }
+                        manifest_path = output_dir / "local-run-manifest.json"
+                        manifest_path.write_text(
+                            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+                            encoding="utf-8",
+                        )
+                        self.store.mark_local_completed(item, output_dir)
+                        feature_values = record.get("features", {})
+
+                        def _local_value(name: str, values: dict[str, Any] = feature_values) -> Any:
+                            value = values.get(name)
+                            return value.get("value") if isinstance(value, dict) else value
+
+                        console.print(
+                            f"[green]SAVED LOCALLY[/green] {item.platform}:{item.media_id} "
+                            f"| ASR={record['modalities'].get('asr', {}).get('engine')} "
+                            f"(segments={_local_value('speech_segment_count')}) "
+                            f"| OCR={record['modalities'].get('ocr', {}).get('engine')} "
+                            f"| output={output_dir}"
+                        )
+                        completed_this_run += 1
+                        continue
                     self.store.set_pending_publish(item, str(record["media"]["sha256"]), output_dir, files)
                     try:
                         commit_sha = self.publisher.publish(
@@ -1393,9 +1473,8 @@ class LocalFeatureRunner:
                     shutil.rmtree(download_dir, ignore_errors=True)
                     # A failed extraction is not a pending upload: discard every
                     # partial per-video artifact so limited laptop storage is reclaimed.
-                    partial_output_dir = (
-                        self.work_dir / "features" / item.platform / item.media_id
-                    )
+                    partial_root = self.output_dir if self.local_only else self.work_dir / "features"
+                    partial_output_dir = partial_root / item.platform / item.media_id
                     shutil.rmtree(partial_output_dir, ignore_errors=True)
 
         try:
@@ -1470,9 +1549,11 @@ class LocalFeatureRunner:
             "runner_version": "4.1.4",
             "feature_engine_version": "4.1.3",
             "input_dir": str(self.input_dir.resolve()),
-            "destination_repo": self.publisher.repository,
-            "destination_branch": self.publisher.branch,
-            "destination_prefix": self.destination_prefix,
+            "mode": "local_only" if self.local_only else "github_publish",
+            "output_directory": str(self.output_dir) if self.local_only else None,
+            "destination_repo": self.publisher.repository if self.publisher else None,
+            "destination_branch": self.publisher.branch if self.publisher else None,
+            "destination_prefix": self.destination_prefix if self.publisher else None,
             "inventory_unique": len(inventory),
             "skipped_completed_at_start": skipped_completed,
             "selected_this_run": len(selected),
@@ -1482,7 +1563,8 @@ class LocalFeatureRunner:
             "feature_workers": self.feature_workers,
             "devices": self.devices,
             "elapsed_seconds": round(elapsed, 2),
-            "new_videos_published": max(0, completed_this_run - recovered),
+            "new_videos_published": 0 if self.local_only else max(0, completed_this_run - recovered),
+            "new_videos_saved_locally": max(0, completed_this_run - recovered) if self.local_only else 0,
             "videos_per_hour": round(max(0, completed_this_run - recovered) / (elapsed / 3600), 2) if elapsed > 0 else 0.0,
             "average_seconds_per_selected_video": round(elapsed / max(1, len(selected)), 2),
             "uploaded_artifact_bytes": uploaded_bytes,
@@ -1505,8 +1587,8 @@ class LocalFeatureRunner:
             ("Previously completed/skipped", f"{skipped_completed:,}"),
             ("Previously failed/skipped", f"{skipped_failed:,}"),
             ("Selected this run", f"{len(selected):,}"),
-            ("Published this run", f"{completed_this_run:,}"),
-            ("Failures/pending uploads", f"{failures:,}"),
+            ("Saved locally this run" if self.local_only else "Published this run", f"{completed_this_run:,}"),
+            ("Failures/pending uploads" if not self.local_only else "Failures", f"{failures:,}"),
             ("Elapsed", f"{elapsed/60:.1f} min"),
             ("Throughput", f"{report['videos_per_hour']:.1f} videos/hour"),
         ]:
@@ -1699,6 +1781,15 @@ def run_local_features(
     feature_workers: int = typer.Option(2, "--feature-workers", min=1, max=4),
     state_db: Path = typer.Option(Path(".shortslm/local_features_v4_1_4.sqlite3"), "--state-db"),
     work_dir: Path = typer.Option(Path(".shortslm/local_feature_work_v4_1_4"), "--work-dir"),
+    local_only: bool = typer.Option(
+        False, "--local-only",
+        help="Never contact GitHub; retain all generated feature artifacts on this computer.",
+    ),
+    output_dir: Path = typer.Option(
+        Path(r"F:\Personal features\ShortsLM-Personal-Features\personal_pilot\Local features"),
+        "--output-dir",
+        help="Root directory for durable per-video feature outputs in local-only mode.",
+    ),
     destination_repo: str = typer.Option(_DEFAULT_DESTINATION_REPO, "--destination-repo"),
     destination_branch: str = typer.Option("main", "--destination-branch"),
     destination_prefix: str = typer.Option(_DEFAULT_DESTINATION_PREFIX, "--destination-prefix"),
@@ -1737,22 +1828,31 @@ def run_local_features(
     ),
     dry_run: bool = typer.Option(False, "--dry-run"),
 ) -> None:
-    """Process the next N unique URLs, publish each clip, then clean local media/features."""
+    """Process the next N unique URLs, saving locally or publishing when explicitly configured."""
     try:
-        candidates = _resolve_github_token_candidates(
+        candidates = [] if local_only else _resolve_github_token_candidates(
             github_token, token_env,
             prompt=github_token_prompt,
             use_github_cli=github_token_gh_cli,
         )
-        if not dry_run:
+        if not dry_run and not local_only:
             token, _validated_publisher, _credential_label = _select_accessible_github_token(
                 candidates, destination_repo, destination_branch, destination_prefix
             )
         else:
-            token = candidates[0][1] if candidates else ""
+            token = candidates[0][1] if candidates and not local_only else ""
     except (ValueError, RuntimeError, requests.RequestException) as exc:
         console.print(f"[bold red]GitHub credential error:[/bold red] {exc}")
         raise typer.Exit(code=2) from exc
+    if local_only:
+        output_dir = output_dir.expanduser().resolve()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        default_state = Path(".shortslm/local_features_v4_1_4.sqlite3")
+        default_work = Path(".shortslm/local_feature_work_v4_1_4")
+        if state_db == default_state:
+            state_db = output_dir / ".shortslm" / "local_features_v4_1_4.sqlite3"
+        if work_dir == default_work:
+            work_dir = output_dir / ".work"
     for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ.setdefault(key, "1")
     runner: LocalFeatureRunner | None = None
@@ -1763,6 +1863,7 @@ def run_local_features(
             state_db=state_db, work_dir=work_dir,
             destination_repo=destination_repo, destination_branch=destination_branch,
             destination_prefix=destination_prefix, token=token,
+            local_only=local_only, output_dir=output_dir,
             asr_model=asr_model, device=device,
             asr_timeout_seconds=asr_timeout_seconds, cpu_threads=cpu_threads,
             max_duration_seconds=max_duration_seconds, max_file_size_mb=max_file_size_mb,
@@ -1788,7 +1889,10 @@ def run_local_features(
 
 @features_app.command("status")
 def local_feature_status(
-    state_db: Path = typer.Option(Path(".shortslm/local_features_v4_1_4.sqlite3"), "--state-db"),
+    state_db: Path = typer.Option(
+        Path(r"F:\Personal features\ShortsLM-Personal-Features\personal_pilot\Local features\.shortslm\local_features_v4_1_4.sqlite3"),
+        "--state-db",
+    ),
 ) -> None:
     """Show local completion and pending-upload counts."""
     store = LocalFeatureStore(state_db)
