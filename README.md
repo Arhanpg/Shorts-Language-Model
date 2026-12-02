@@ -165,6 +165,12 @@ shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\dis
 
 After manually checking the JSON, ASR, OCR and training-view outputs, run the next 1,000 with the same command and `--limit 1000`. The local SQLite ledger skips completed IDs on subsequent runs. No GitHub token is read and no GitHub API request or push is made. Use `--output-dir` to change the destination. The MP4 scratch downloads are removed after successful extraction; generated feature artifacts and per-video manifests are retained.
 
+The local batch runner now keeps Faster-Whisper warm in one reusable worker across clips (with timeout/restart protection), shares a process-wide PaddleOCR cache across feature threads, and adds 2-FPS low-resolution optical-flow motion and frame-quality proxies. PaddleOCR inference is serialized around its shared predictor to prevent unsafe concurrent access; download, audio decode and non-OCR feature stages remain bounded and parallel. The local outputs still distinguish measured proxies from semantic labels: no person/pose detector, VLM, music-mood classifier or source-separation model is claimed by this baseline.
+
+For YouTube, the downloader serializes extractor sessions and applies yt-dlp request pacing to reduce guest-session 429s. Anonymous access is not guaranteed: YouTube may still block a flagged IP or require sign-in for a particular video. An optional PO-token plugin can be installed with `pip install -e ".[youtube-pot]"` and a local provider service; see [the local runner guide](docs/LOCAL_WINDOWS_FEATURE_RUNNER.md). The provider may help with some bot checks, but it does not override IP-based login restrictions or guarantee every download.
+
+The per-video JSONL views are **schema-ready, not automatically training-eligible**. Training still requires appropriate media permission, retained/linked input assets where needed, and human-reviewed targets. Do not treat machine transcripts or OCR as verified labels.
+
 ## Local persistence and deduplication
 
 Default SQLite database: .shortslm/discovery.sqlite3. It is private and gitignored.
