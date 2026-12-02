@@ -140,6 +140,7 @@ def test_paddleocr_v3_batches_frames_and_reuses_engine(monkeypatch):
         ("te", "PP-OCRv5_telugu", "te_PP-OCRv5_mobile_rec", "pp-ocrv5-telugu"),
         ("kn", "PP-OCRv3_kannada_review_required", "ka_PP-OCRv3_mobile_rec", "pp-ocrv3-kannada-review-required"),
         ("ur", "PP-OCRv5_arabic", "arabic_PP-OCRv5_mobile_rec", "pp-ocrv5-arabic"),
+        ("ko", "PP-OCRv3_korean", "korean_PP-OCRv3_mobile_rec", "pp-ocrv3-korean"),
     ],
 )
 def test_paddleocr_v3_selects_the_requested_script_recognizer(
