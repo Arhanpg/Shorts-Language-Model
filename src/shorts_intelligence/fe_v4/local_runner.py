@@ -938,9 +938,7 @@ def _should_process_item(
         return False
     if item_status == "completed" and not reprocess_completed:
         return False
-    if item_status == "failed" and not retry_failed:
-        return False
-    return True
+    return not (item_status == "failed" and not retry_failed)
 
 
 def _copy_local_artifacts(
