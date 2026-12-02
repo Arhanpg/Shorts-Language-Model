@@ -54,7 +54,7 @@ def test_probe_visual_exports_optical_flow_and_frame_quality(monkeypatch):
     assert 0 <= result["mean_luminance"] <= 1
     assert 0 <= result["mean_contrast_std"] <= 1
     assert result["person_ratio"] is None
-    assert "not an action label" in result["note"]
+    assert "are not action labels" in result["note"]
 
 
 
