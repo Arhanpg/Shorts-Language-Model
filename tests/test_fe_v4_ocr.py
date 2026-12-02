@@ -51,10 +51,10 @@ def test_extract_ocr_features_samples_frames_and_aggregates(monkeypatch, tmp_pat
                 track_id="ocr_00000",
                 quality_status="accepted_candidate",
                 accepted_candidate=True,
-                engine="paddleocr-3-cpu",
+                engine="paddleocr-3-pp-ocrv6-small-cpu-mkldnn",
                 frame_index=frames[0][0].frame_index,
             )
-        ], "paddleocr-3-cpu"
+        ], "paddleocr-3-pp-ocrv6-small-cpu-mkldnn"
 
     monkeypatch.setattr(ocr_module, "run_ocr", fake_run_ocr)
     result = ocr_module.extract_ocr_features(
@@ -65,7 +65,7 @@ def test_extract_ocr_features_samples_frames_and_aggregates(monkeypatch, tmp_pat
     assert len(captured["frames"]) == 4
     assert any("hook_window" in frame[0].reason for frame in captured["frames"])
     assert captured["kwargs"]["language"] == "hi"
-    assert captured["kwargs"]["ocr_version"] == "PP-OCRv5"
+    assert captured["kwargs"]["ocr_version"] == "PP-OCRv6_small"
     assert result["status"] == "complete"
     assert result["accepted_count"] == 1
     assert result["track_count"] == 1
@@ -73,37 +73,37 @@ def test_extract_ocr_features_samples_frames_and_aggregates(monkeypatch, tmp_pat
     assert result["bbox_area_ratio"] > 0
 
 
-def test_unknown_ocr_language_uses_default_model_without_claiming_english():
+def test_unknown_ocr_language_uses_shared_small_multilingual_profile():
     language, version, note = ocr_module.resolve_ocr_language("Gujarati")
     assert language is None
-    assert version is None
+    assert version == "PP-OCRv6_small"
     assert "Gujarati" in note
-    assert "no verified PaddleOCR model mapping" in note
-    assert "PaddleOCR package default used" in note
+    assert "no language-specific OCR route" in note
+    assert "shared PP-OCRv6 small multilingual recognizer" in note
     assert "Visible-text script coverage is not guaranteed" in note
     assert "English fallback" not in note
 
 
-def test_missing_ocr_language_uses_default_model():
+def test_missing_ocr_language_uses_shared_small_multilingual_profile():
     language, version, note = ocr_module.resolve_ocr_language(None)
     assert language is None
-    assert version is None
+    assert version == "PP-OCRv6_small"
     assert "language unavailable" in note
-    assert "PaddleOCR package default used" in note
-    assert "not a multilingual-coverage guarantee" in note
+    assert "shared PP-OCRv6 small multilingual recognizer" in note
+    assert "Review visible text" in note
 
 
-def test_thai_ocr_language_uses_pp_ocrv5():
+def test_thai_ocr_language_uses_shared_small_profile():
     language, version, note = ocr_module.resolve_ocr_language("th")
     assert language == "th"
-    assert version == "PP-OCRv5"
+    assert version == "PP-OCRv6_small"
     assert note is None
 
 
-def test_thai_locale_ocr_language_uses_pp_ocrv5():
+def test_thai_locale_ocr_language_uses_shared_small_profile():
     language, version, note = ocr_module.resolve_ocr_language("th-TH")
     assert language == "th"
-    assert version == "PP-OCRv5"
+    assert version == "PP-OCRv6_small"
     assert note is None
 
 
@@ -143,8 +143,8 @@ def test_ocr_sampler_uses_ffmpeg_when_opencv_cannot_decode(monkeypatch, tmp_path
 
 
 
-def test_portuguese_ocr_uses_supported_latin_recognizer():
+def test_portuguese_ocr_uses_shared_small_profile():
     language, version, note = ocr_module.resolve_ocr_language("pt-BR")
     assert language == "pt"
-    assert version == "PP-OCRv5"
+    assert version == "PP-OCRv6_small"
     assert note is None
