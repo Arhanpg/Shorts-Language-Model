@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, quote, urlparse
 
 import requests
 import typer
+from dotenv import load_dotenv
 from rich.console import Console
 from rich.table import Table
 
@@ -42,6 +43,9 @@ features_app = typer.Typer(
     no_args_is_help=True,
 )
 console = Console()
+# Load only the project-root/current-directory .env; existing process variables win.
+# The file is ignored by Git and must never be committed.
+load_dotenv(dotenv_path=Path.cwd() / ".env", override=False)
 _DEFAULT_DESTINATION_REPO = "Arhanpg/ShortsLM-Personal-Features"
 _DEFAULT_DESTINATION_PREFIX = "personal_pilot/features_v4_1_4"
 _FEATURE_SUFFIX = ".fe-v4.json"
@@ -1565,6 +1569,70 @@ def _resolve_github_token(
         return _github_cli_token()
     selected = cli_token if cli_token is not None else os.environ.get(token_env, "")
     return (selected or "").strip()
+
+
+def _resolve_github_token_candidates(
+    cli_token: str | None,
+    token_env: str,
+    *,
+    prompt: bool = False,
+    use_github_cli: bool = False,
+) -> list[tuple[str, str]]:
+    """Return named credentials to try, without logging or exposing token values.
+
+    Explicit CLI sources remain exclusive. With no explicit source, try both
+    project .env tokens (fine-grained, then classic), then legacy environment
+    variables. Duplicate token values are removed.
+    """
+    explicit = cli_token is not None or prompt or use_github_cli
+    if explicit:
+        token = _resolve_github_token(
+            cli_token, token_env, prompt=prompt, use_github_cli=use_github_cli
+        )
+        return [("explicit CLI credential", token)] if token else []
+
+    candidates = [
+        ("fine-grained .env token", os.environ.get("SHORTSLM_GITHUB_FINE_GRAINED_TOKEN", "")),
+        ("classic .env token", os.environ.get("SHORTSLM_GITHUB_CLASSIC_TOKEN", "")),
+        (f"{token_env} environment token", os.environ.get(token_env, "")),
+        ("GITHUB_TOKEN environment token", os.environ.get("GITHUB_TOKEN", "")),
+    ]
+    result: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for label, raw_token in candidates:
+        token = (raw_token or "").strip()
+        if token and token not in seen:
+            seen.add(token)
+            result.append((label, token))
+    return result
+
+
+def _select_accessible_github_token(
+    candidates: list[tuple[str, str]],
+    destination_repo: str,
+    destination_branch: str,
+    destination_prefix: str,
+) -> tuple[str, GitHubFeaturePublisher]:
+    """Try each credential against the real destination and return the first working one."""
+    failures: list[str] = []
+    for label, token in candidates:
+        try:
+            publisher = GitHubFeaturePublisher(
+                destination_repo, destination_branch, destination_prefix, token
+            )
+            return token, publisher
+        except (ValueError, RuntimeError, requests.RequestException) as exc:
+            # Error text contains API diagnostics only; never include token material.
+            failures.append(f"{label}: {exc}")
+    if not candidates:
+        raise RuntimeError(
+            "No GitHub token was found. Add SHORTSLM_GITHUB_FINE_GRAINED_TOKEN and/or "
+            "SHORTSLM_GITHUB_CLASSIC_TOKEN to the project-root .env file."
+        )
+    raise RuntimeError(
+        "None of the configured GitHub credentials can access the destination. "
+        + " | ".join(failures)
+    )
 
 
 @features_app.command("check-destination")
