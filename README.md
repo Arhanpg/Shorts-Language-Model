@@ -157,43 +157,47 @@ For laptop extraction without GitHub authentication or automated publishing, use
 
 `F:\\Personal features\\ShortsLM-Personal-Features\\personal_pilot\\Local features`
 
-The permanent deduplication database is deliberately stored in the **Shorts-Language-Model checkout**, not on the feature-output drive:
+The permanent deduplication database is stored in the **Shorts-Language-Model checkout**, not beside the extracted features:
 
 `D:\\Shorts LLM\\Shorts-Language-Model\\.shortslm\\local_features.sqlite3`
 
-The first run after this update automatically migrates the previous `F:\\...\\Local features\\.shortslm\\local_features_v4_1_4.sqlite3` ledger into this project-local database when that legacy file is present. The migration preserves completed video IDs and moves interrupted in-flight entries to retryable state. The database is gitignored; do not delete the project `.shortslm` directory if you want the completed-ID history to survive cleanup of URL files or feature outputs.
+The first run after this update migrates the previous `<output-root>\\.shortslm\\local_features_v4_1_4.sqlite3` ledger into that project-local database when the old database is still present. The migration preserves completed IDs; interrupted in-flight rows are made retryable. **Run at least once to perform the migration before deleting the old F: `.shortslm` state folder.** After migration, deleting/replacing URL text files or deleting F: feature folders does not erase the completed-ID history. Do not delete the project `.shortslm` directory during routine cleanup.
 
-Run the pilot with the normal skip-completed policy:
+Normal pilot command:
 
 ```powershell
 shorts-lm features run --input-dir "D:\\Shorts LLM\\Shorts-Language-Model\\data\\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only
 ```
 
-For the next batch, use the same command with `--limit 1000`. Re-running it processes the next 1,000 eligible IDs not already marked completed/active in the project-local SQLite ledger. This remains true if you delete/replace the input text files or delete the corresponding F: per-video feature folders. The only way to reset history is to deliberately remove or replace `.shortslm\\local_features.sqlite3`; do not do that for routine disk cleanup.
+Run the same command with `--limit 1000` for a 1,000-video batch. Re-running it takes the next unseen URLs; completed IDs are excluded by platform/media ID even if their original URL file or F: feature folder has been deleted. Atomic SQLite claims prevent two simultaneous runs from acquiring the same ID. Active claims are leased and recovered as deferred if a process exits unexpectedly.
 
-**Do not pass `--reprocess-completed`.** It is retained only as a compatibility flag for old commands and is now ignored; completed IDs are permanently excluded. `--retry-failed` is optional and only reattempts permanent failures. Temporarily deferred YouTube IDs are selected automatically on the next normal run. A run-level source circuit breaker prevents additional YouTube requests after 429/bot-check while allowing Instagram downloads to continue.
+**Do not use `--reprocess-completed`.** It remains only as a compatibility flag for old commands and is ignored. `--retry-failed` retries permanent failures; temporarily deferred YouTube IDs are automatically eligible on the next run.
 
-Upgrade the active environment after merging:
+To repair the previously completed 25-video pilot, whose v4.2.0 bundles had failed OCR initialization, use this separate one-time local-only command after merging:
 
 ```powershell
-python -m pip install --upgrade "paddleocr>=3.7,<4" "onnxruntime>=1.20,<2" "yt-dlp[default]>=2026.11.23"
+shorts-lm features run --input-dir "D:\\Shorts LLM\\Shorts-Language-Model\\data\\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only --rebuild-completed
 ```
 
-The 4.2.1 OCR fix passes ONNX Runtime's numeric `GraphOptimizationLevel.ORT_ENABLE_ALL` value (`99`) rather than the invalid string used by 4.2.0. The previous 25 uploaded v4.2.0 bundles showed 0 OCR spans because initialization failed; they are not evidence that those clips contained no text. After upgrading, run a small pilot and verify OCR detections before scaling.
+`--rebuild-completed` selects only already-completed IDs in the current input inventory; it never adds unseen URLs. Existing output folders are backed up and restored, and the old completion record is preserved if a rebuild fails. Do not include this flag in normal 1,000-video runs.
 
-Your latest log showed `cublas64_12.dll` missing even though CTranslate2 reported a CUDA device. The new startup probe checks both CUDA 12 cuBLAS and cuDNN 9 before selecting Faster-Whisper CUDA. When either is missing, the run reports the exact missing library and chooses CPU intentionally rather than repeatedly attempting a GPU backend that cannot load. Faster-Whisper's current installation guide lists cuBLAS for CUDA 12 and cuDNN 9 as GPU requirements. See the [Windows GPU setup guide](docs/GPU_SETUP_WINDOWS.md).
+### v4.2.2 feature quality and latency changes
 
-Whisper now skips word-level timestamp alignment because the exported ShortsLM ASR view uses segment-level start/end timestamps; the transcript text and segment times remain. The persistent worker and beam size are retained. Do not increase feature workers beyond two on the RTX 3050 4 GB machine until a measured run shows sufficient memory and throughput headroom.
+The earlier v4.2.0 pilot had `ocr.status=failed` on all 25 inspected bundles because the ONNX Runtime `graph_optimization_level` was passed as the string `"ORT_ENABLE_ALL"`. The new code uses the required numeric enum value `99`. Those old 25 bundles have zero OCR spans because OCR did not initialize; this does **not** mean the videos contained no visible text. Use the explicit rebuild command above to replace those bundles.
 
-Check the ledger and state location at any time:
+OCR now selects a recognizer model by the ASR language hint: PP-OCRv6 small for its default Latin/English route; PP-OCRv5 mobile recognizers for Devanagari (Hindi/Marathi), Tamil, Telugu, Arabic and other documented scripts; and a Kannada PP-OCRv3 mobile checkpoint with an explicit manual-review warning. This hint comes from speech, not visual script detection, so all OCR spans still require review. When a script has no verified local recognizer route, OCR is marked `unavailable` rather than silently using an unrelated model. The current local PaddleOCR route does not yet cover all Indian scripts (including Bengali, Gujarati, Malayalam, Odia and Punjabi); those require a separately validated scene-text recognizer before OCR-dependent training. <https://www.paddleocr.ai/latest/en/version3.x/module_usage/text_recognition.html>
+
+Your Windows log showed `cublas64_12.dll` could not be loaded even though CTranslate2 reported a CUDA device. The new startup probe checks the CUDA 12 cuBLAS and cuDNN 9 runtime libraries before selecting Faster-Whisper CUDA. If they are missing, it reports the exact missing library and chooses CPU deliberately. Once the DLLs are installed and visible on `PATH`, `--device auto` can select CUDA; use the actual `asr.engine` in the new run report to confirm the backend.
+
+Whisper keeps `large-v3-turbo`, its warm persistent worker, and beam size 3, but skips unused word-level alignment because the exported ASR view uses segment-level timestamps. This is a targeted latency reduction without switching to a smaller, lower-quality speech model. Keep `--feature-workers 2` on the RTX 3050 4 GB laptop until a measured pilot shows more headroom.
+
+Check the project-local ledger with:
 
 ```powershell
 shorts-lm features status
 ```
 
-MP4 downloads remain temporary under the F: output root's `.work` folder and are removed after extraction. Completed features remain in per-video folders on F:. The project-local SQLite database, not the presence of those folders, is the source of truth for whether a video has already been processed.
-
-The local JSONL views remain schema-ready, not automatically training-eligible. Rights are still unassessed and machine transcripts/OCR require quality review; do not fine-tune on them as ground truth without verification and permissions.
+Local JSONL views remain schema-ready, not automatically training-eligible. Rights are still unassessed and machine transcripts/OCR require quality review; do not fine-tune on them as ground truth without verification and appropriate permissions.
 
 ## Local persistence and deduplication
 
