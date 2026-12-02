@@ -278,7 +278,7 @@ def extract_v4(
         stage_revision = {
             "visual_probe": "4.1.5",
             "asr": "4.1.6",
-            "ocr": "4.2.1",
+            "ocr": "4.2.3",
         }.get(name, "4.1.3")
         key, _ = ledger.key(digest, name, stage_revision, config)
         cached = ledger.reusable(digest, name, stage_revision, config)
@@ -445,12 +445,16 @@ def extract_v4(
         "model_profile": f"PP-OCRv6_small_det+{ocr_profile}",
         "source_language": asr.get("detected_language"),
         "recognition_language_route": ocr_language,
-        "engine": "onnxruntime-cpu",
-        "engine_config": "sequential-cpu-execution-graph-optimization-99",
+        "engine": "paddle-static-gpu" if ocr_prefer_gpu else "onnxruntime-cpu",
+        "engine_config": (
+            "paddle-static-gpu"
+            if ocr_prefer_gpu
+            else "sequential-cpu-execution-graph-optimization-99"
+        ),
         "graph_optimization_level": 99,
         "cpu_threads": "adaptive-4-to-6",
         "recognition_batch_size": 8,
-        "revision": "4.2.2",
+        "revision": "4.2.3",
     }
     ocr = run_optional_stage(
         "ocr",
