@@ -20,7 +20,7 @@ After inspecting the five-video outputs, run the next 1,000 with the same comman
 
 Use `--reprocess-completed` only when you deliberately want to rebuild a previous result with a newer feature-engine version. This flag is needed for the original three-video pilot after upgrading to v4.1.5; otherwise the local SQLite ledger will correctly skip them as completed.
 
-After inspecting the quality, run the next 1,000:
+Normal resume batch (after the pilot has been rebuilt and reviewed):
 
 ```powershell
 shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 1000 --platform all --download-workers 2 --feature-workers 1 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only
