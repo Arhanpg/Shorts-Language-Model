@@ -1386,8 +1386,13 @@ class LocalFeatureRunner:
 
     def close(self) -> None:
         try:
-            for output_dir, backup_dir in list(self._reprocess_backups.values()):
+            for key, (output_dir, backup_dir) in list(self._reprocess_backups.items()):
                 _restore_local_output(output_dir, backup_dir)
+                if output_dir.is_dir():
+                    self.store.mark_local_completed(
+                        URLItem(key[0], key[1], ""),
+                        output_dir,
+                    )
             self._reprocess_backups.clear()
             self.store.close()
         finally:
@@ -1405,6 +1410,10 @@ class LocalFeatureRunner:
         previous = self._reprocess_backups.pop(item.key, None)
         if previous is not None:
             _restore_local_output(*previous)
+            if previous[0].is_dir():
+                # A failed rebuild must not demote an intact previous bundle to
+                # a failed/new status; preserve the original completed-ID state.
+                self.store.mark_local_completed(item, previous[0])
 
     def _discard_existing_output_backup(self, item: URLItem) -> None:
         previous = self._reprocess_backups.pop(item.key, None)
