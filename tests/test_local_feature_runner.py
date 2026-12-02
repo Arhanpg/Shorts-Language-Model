@@ -873,6 +873,40 @@ def test_legacy_feature_ledger_migrates_completed_ids_once(tmp_path):
         project_store.close()
 
 
+def test_local_manifests_recover_completed_ids_when_legacy_sqlite_is_missing(tmp_path):
+    output_root = tmp_path / "Personal features" / "Local features"
+    item = URLItem(
+        "youtube",
+        "AbCdEf12345",
+        "https://www.youtube.com/shorts/AbCdEf12345",
+    )
+    output_dir = output_root / item.platform / item.media_id
+    output_dir.mkdir(parents=True)
+    manifest = {
+        "schema_version": "shortslm.local-feature-manifest.v1",
+        "platform": item.platform,
+        "media_id": item.media_id,
+        "canonical_url": item.url,
+    }
+    (output_dir / "local-run-manifest.json").write_text(
+        json.dumps(manifest), encoding="utf-8"
+    )
+
+    store = LocalFeatureStore(
+        tmp_path / "Shorts-Language-Model" / ".shortslm" / "local_features.sqlite3"
+    )
+    try:
+        assert store.seed_local_manifests(output_root) == 1
+        assert store.states()[item.key] == "completed"
+        assert store.seed_local_manifests(output_root) == 0
+
+        # History remains after the output directory is later cleaned from F:.
+        (output_dir / "local-run-manifest.json").unlink()
+        assert store.states()[item.key] == "completed"
+    finally:
+        store.close()
+
+
 def test_completed_ids_remain_excluded_after_source_inventory_changes(tmp_path):
     input_dir = tmp_path / "urls"
     input_dir.mkdir()
