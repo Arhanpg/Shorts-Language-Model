@@ -59,17 +59,11 @@ def _cached_paddle_engine(
             version = "paddleocr-2"
 
         _ENGINE_CACHE[key] = (engine, version)
+        # Drop only the cache reference. An in-flight worker may already hold
+        # the evicted engine while waiting for the inference lock; closing it here
+        # could race with that pending prediction. Python releases it after use.
         while len(_ENGINE_CACHE) > _MAX_CACHED_ENGINES:
-            _old_key, (old_engine, _old_version) = _ENGINE_CACHE.popitem(last=False)
-            close = getattr(old_engine, "close", None)
-            if callable(close):
-                try:
-                    close()
-                except Exception:
-                    logger.debug(
-                        "Ignoring error while closing an evicted OCR engine.",
-                        exc_info=True,
-                    )
+            _ENGINE_CACHE.popitem(last=False)
         return engine, version, False
 
 
