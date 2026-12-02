@@ -174,3 +174,113 @@ def test_sqlite_ledger_reuses_only_successful_existing_artifact(tmp_path):
     ledger.finish(key, "complete", str(artifact))
     assert ledger.reusable("a" * 64, "test", "1", {"x": 1}) == str(artifact)
     assert ledger.reusable("a" * 64, "test", "1", {"x": 2}) is None
+
+
+def test_github_token_prompt_ignores_stale_environment(monkeypatch):
+    from shorts_intelligence.fe_v4 import local_runner
+
+    monkeypatch.setenv("GH_TOKEN", "stale-environment-token")
+    monkeypatch.setattr(
+        local_runner.getpass,
+        "getpass",
+        lambda _prompt: "  freshly-entered-token  ",
+    )
+
+    token = local_runner._resolve_github_token(None, "GH_TOKEN", prompt=True)
+
+    assert token == "freshly-entered-token"
+
+
+def test_github_token_cli_value_takes_precedence_over_environment(monkeypatch):
+    from shorts_intelligence.fe_v4.local_runner import _resolve_github_token
+
+    monkeypatch.setenv("GH_TOKEN", "environment-token")
+
+    assert _resolve_github_token("cli-token", "GH_TOKEN") == "cli-token"
+
+
+def test_github_token_environment_is_used_without_prompt(monkeypatch):
+    from shorts_intelligence.fe_v4.local_runner import _resolve_github_token
+
+    monkeypatch.setenv("GH_TOKEN", "  environment-token  ")
+
+    assert _resolve_github_token(None, "GH_TOKEN") == "environment-token"
+
+
+def test_github_token_prompt_rejects_cli_token(monkeypatch):
+    from shorts_intelligence.fe_v4.local_runner import _resolve_github_token
+
+    monkeypatch.setenv("GH_TOKEN", "environment-token")
+
+    with pytest.raises(ValueError, match="Choose exactly one token source"):
+        _resolve_github_token("cli-token", "GH_TOKEN", prompt=True)
+
+
+def test_github_cli_token_source_uses_hidden_cli_output(monkeypatch):
+    from types import SimpleNamespace
+
+    from shorts_intelligence.fe_v4 import local_runner
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(returncode=0, stdout=" gh-token-value\n", stderr="")
+
+    monkeypatch.setattr(local_runner.subprocess, "run", fake_run)
+
+    token = local_runner._resolve_github_token(
+        None, "GH_TOKEN", use_github_cli=True
+    )
+
+    assert token == "gh-token-value"
+    assert calls[0][0] == ["gh", "auth", "token", "--hostname", "github.com"]
+    assert calls[0][1]["capture_output"] is True
+    assert calls[0][1]["timeout"] == 15
+
+
+def test_github_cli_token_source_ignores_environment_overrides(monkeypatch):
+    from types import SimpleNamespace
+
+    from shorts_intelligence.fe_v4 import local_runner
+
+    monkeypatch.setenv("GH_TOKEN", "stale-gh-token")
+    monkeypatch.setenv("GITHUB_TOKEN", "stale-github-token")
+    monkeypatch.setenv("GH_ENTERPRISE_TOKEN", "enterprise-token")
+    captured = {}
+
+    def fake_run(_command, **kwargs):
+        captured["env"] = kwargs["env"]
+        return SimpleNamespace(returncode=0, stdout="stored-login-token", stderr="")
+
+    monkeypatch.setattr(local_runner.subprocess, "run", fake_run)
+
+    token = local_runner._github_cli_token()
+
+    assert token == "stored-login-token"
+    assert "GH_TOKEN" not in captured["env"]
+    assert "GITHUB_TOKEN" not in captured["env"]
+    assert "GH_ENTERPRISE_TOKEN" not in captured["env"]
+
+
+def test_github_cli_token_source_reports_missing_cli(monkeypatch):
+    from shorts_intelligence.fe_v4 import local_runner
+
+    def missing_cli(*_args, **_kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(local_runner.subprocess, "run", missing_cli)
+
+    with pytest.raises(RuntimeError, match="GitHub CLI"):
+        local_runner._resolve_github_token(
+            None, "GH_TOKEN", use_github_cli=True
+        )
+
+
+def test_token_sources_are_mutually_exclusive():
+    from shorts_intelligence.fe_v4.local_runner import _resolve_github_token
+
+    with pytest.raises(ValueError, match="Choose exactly one token source"):
+        _resolve_github_token(
+            "cli-token", "GH_TOKEN", use_github_cli=True
+        )
