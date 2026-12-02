@@ -437,7 +437,7 @@ def run_ocr(
                 "intra_op_num_threads": _OCR_CPU_THREADS,
                 "inter_op_num_threads": 1,
                 "execution_mode": "sequential",
-                "graph_optimization_level": "ORT_ENABLE_ALL",
+                "graph_optimization_level": 99,  # ONNX Runtime GraphOptimizationLevel.ORT_ENABLE_ALL
             }
         engine, version, cache_hit = _cached_paddle_engine(
             PaddleOCR, constructor_options
