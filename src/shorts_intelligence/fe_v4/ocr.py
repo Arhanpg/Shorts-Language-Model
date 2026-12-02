@@ -1,4 +1,4 @@
-"""Frame sampling and OCR feature extraction for ShortsLM-FE v4.2.0."""
+"""Frame sampling and script-aware OCR feature extraction for ShortsLM-FE v4.2.2."""
 from __future__ import annotations
 
 import math
