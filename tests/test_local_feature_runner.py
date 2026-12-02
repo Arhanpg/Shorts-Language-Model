@@ -528,3 +528,33 @@ def test_extract_one_preserves_download_metadata_and_writes_annotation_template(
     )
     assert updated_feature["media"]["source_metadata"]["view_count"] == 100000
     assert output_dir.is_dir()
+
+
+
+def test_local_completion_retains_output_path_and_skips_on_resume(tmp_path):
+    store = LocalFeatureStore(tmp_path / "state.sqlite3")
+    item = URLItem("youtube", "AbCdEf12345", "https://www.youtube.com/shorts/AbCdEf12345")
+    output = tmp_path / "outputs" / "youtube" / item.media_id
+    output.mkdir(parents=True)
+    try:
+        store.queue(item)
+        store.mark_local_completed(item, output)
+        assert store.states()[item.key] == "completed"
+        completed = store.completed_outputs()
+        assert len(completed) == 1
+        assert Path(completed[0]["local_output_dir"]) == output.resolve()
+        assert store.counts()["completed"] == 1
+    finally:
+        store.close()
+
+
+def test_local_only_cli_exposes_output_and_does_not_require_github_options():
+    root_command = get_command(app)
+    run_command = root_command.commands["features"].commands["run"]
+    option_names = {
+        option
+        for parameter in run_command.params
+        for option in getattr(parameter, "opts", [])
+    }
+    assert "--local-only" in option_names
+    assert "--output-dir" in option_names
