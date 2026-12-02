@@ -10,7 +10,7 @@ from shorts_intelligence.schemas import FrameEvidence, OCRSpan
 from shorts_intelligence.telemetry.ocr import _freeze_cache_value, run_ocr
 
 
-def test_paddleocr_v3_uses_ppocrv6_small_and_onnxruntime_for_cpu(monkeypatch):
+def test_paddleocr_v3_uses_ppocrv6_detector_and_ppocrv5_general_recognizer_for_cpu(monkeypatch):
     constructor_options: dict[str, object] = {}
 
     class FakePaddleOCR:
@@ -74,7 +74,7 @@ def test_paddleocr_v3_uses_ppocrv6_small_and_onnxruntime_for_cpu(monkeypatch):
     assert spans[0].track_id == "ocr_00000"
 
 
-def test_paddleocr_v3_batches_frames_and_reuses_engine(monkeypatch):
+def test_paddleocr_v3_batches_frames_and_reuses_script_recognizer(monkeypatch):
     from shorts_intelligence.telemetry import ocr as ocr_module
 
     constructor_calls = []
