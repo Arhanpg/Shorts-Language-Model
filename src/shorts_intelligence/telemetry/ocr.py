@@ -496,7 +496,7 @@ def run_ocr(
 
     actual_device = "gpu-0" if prefer_gpu and paddle_cuda_available else "cpu"
     recognition_model, profile = _OCR_RECOGNIZERS.get(
-        language or "", (_OCR_DEFAULT_RECOGNITION_MODEL, "pp-ocrv6-small")
+        language or "", (_OCR_DEFAULT_RECOGNITION_MODEL, "pp-ocrv5-multilingual")
     )
     init_started = time.perf_counter()
     try:
