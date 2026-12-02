@@ -52,7 +52,7 @@ Recognizer selection is driven by Whisper's detected spoken language, which is o
 - Korean uses `korean_PP-OCRv5_mobile_rec`.
 - Hindi, Marathi and other documented Devanagari languages use `devanagari_PP-OCRv5_mobile_rec`.
 - Tamil, Telugu, Arabic/Urdu/Sindhi, Thai, Greek and Cyrillic use their documented PP-OCRv5 recognizers.
-- Kannada uses `ka_PP-OCRv3_mobile_rec`, the listed Kannada checkpoint, and carries a manual-review warning.
+- Kannada uses the documented `ka_PP-OCRv3_mobile_rec` checkpoint. All OCR spans, regardless of language, still require manual review.
 
 The ASR language does not prove the captions or overlays use that same script. The OCR modality is marked partial when selected from a speech-language hint; review OCR text before using it as a label. When there is no verified local recognizer for a script, OCR is marked `unavailable` and is not run with an unrelated recognizer. The current local PaddleOCR setup does not yet cover every Indian script, including Bengali, Gujarati, Malayalam, Odia and Punjabi. These languages need a separately validated scene-text model before OCR-dependent training; no English fallback is used.
 
