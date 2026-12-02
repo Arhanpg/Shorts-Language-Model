@@ -1,4 +1,4 @@
-"""OCR adapter that reuses VidTrace's maintained PaddleOCR wrapper when present."""
+"""Cached, batched PaddleOCR adapter for ShortsLM frame evidence."""
 
 from __future__ import annotations
 
