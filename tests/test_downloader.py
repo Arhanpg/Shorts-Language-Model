@@ -222,7 +222,7 @@ def test_youtube_bot_check_fails_fast_with_actionable_message(monkeypatch, tmp_p
         assert isinstance(exc, DownloadDeferredError)
         message = str(exc)
         assert "refused this anonymous request" in message
-        assert "stopped this URL" in message
+        assert "paused further YouTube requests" in message
         assert "PO-token" in message
     else:
         raise AssertionError("YouTube bot-check failures must be surfaced as DownloadError.")
