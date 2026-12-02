@@ -18,9 +18,9 @@ Start with the interrupted 25-video batch:
 shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only
 ```
 
-After inspecting the 25-video outputs, run the next 1,000 with the same command and `--limit 1000`, but **omit** `--reprocess-completed` and `--retry-failed` for normal resume behavior. Completed videos are skipped, temporarily deferred YouTube URLs are selected automatically by the next run, and permanent failures require `--retry-failed`.
+After inspecting the 25-video outputs, run the next 1,000 with the same command and `--limit 1000`. Re-running the normal command selects the next unseen IDs, not the first items again. Completed IDs are always excluded, including when an old command still includes `--reprocess-completed`; the flag is now deprecated and ignored. `--retry-failed` only reattempts permanent failures. Temporarily deferred YouTube IDs are automatically eligible on the next normal run.
 
-Use `--reprocess-completed` only when you deliberately want to rebuild previous results with a newer feature-engine version. The first v4.2.0 run uses this flag to regenerate the earlier pilot with the faster OCR profile; otherwise the local SQLite ledger correctly skips completed videos. Existing per-video output folders are backed up during a replacement attempt, restored if download/extraction fails, and discarded only after the new local manifest is committed.
+Do not use `--reprocess-completed` to refresh OCR or feature extraction. Completed IDs are immutable deduplication records. If a feature-engine migration requires a rebuild, use an explicit, separately managed reset/namespace procedure; never erase the production completed-ID ledger as a shortcut.
 
 Normal resume batch (after the pilot has been rebuilt and reviewed):
 
@@ -133,9 +133,9 @@ No absolute laptop paths are retained in the uploaded feature JSON.
 
 The persistent local ledger is:
 
-**.shortslm/local_features_v4_1_4.sqlite3**
+**`<ShortsLM repo>/.shortslm/local_features.sqlite3`**
 
-It is outside the repository's tracked files and is covered by .gitignore. It stores platform ID, canonical URL, state, attempts, media hash, upload commit, errors and publication state.
+This database is in the project checkout and is covered by `.gitignore`. It stores platform ID, canonical URL, state, attempts, media hash, upload commit, errors, completion timestamps and active claim leases. The first run imports old completed IDs from the legacy output-root database when present; subsequent runs use only the project-local ledger. It is not removed when URL text files or F: feature folders are deleted.
 
 On startup the runner inspects the private feature repository and seeds the local ledger from existing feature JSON files across the previous output generations (features_v4, features_v4_1, features_v4_1_1, features_v4_1_2, and features_v4_1_4). That prevents already-published pilot videos from being selected again on a newly configured laptop. The local SQLite ledger is then the fast resume source for subsequent runs. When GitHub's recursive repository tree response is truncated, the runner falls back to checking candidate paths individually across the known v4 output prefixes.
 
