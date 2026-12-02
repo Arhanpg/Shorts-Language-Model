@@ -1745,7 +1745,7 @@ class LocalFeatureRunner:
                 "asr_worker": "persistent_faster_whisper_only_worker",
                 "asr_timeout_seconds": self.asr_timeout_seconds,
                 "asr_model": self.asr_model,
-                "ocr_cache": "process_wide_ppocrv6_small_one_dnn",
+                "ocr_cache": "process_wide_ppocrv6_small_onnxruntime",
                 "ocr_cpu_threads": "adaptive-4-to-6",
                 "ocr_frame_limit": self.ocr_max_frames,
                 "visual_sampling_fps": 2.0,
