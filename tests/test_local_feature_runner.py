@@ -16,12 +16,46 @@ from shorts_intelligence.fe_v4.local_runner import (
     URLItem,
     _copy_local_artifacts,
     _resolve_github_token,
+    _should_process_item,
     build_upload_files,
     build_vlm_annotation_template,
     canonicalize_url,
     detect_local_devices,
     load_url_inventory,
 )
+
+
+def test_completed_items_are_reprocessed_only_with_explicit_flag():
+    assert not _should_process_item(
+        "completed",
+        retry_failed=False,
+        reprocess_completed=False,
+        pending_publish=False,
+    )
+    assert _should_process_item(
+        "completed",
+        retry_failed=False,
+        reprocess_completed=True,
+        pending_publish=False,
+    )
+    assert not _should_process_item(
+        "pending_publish",
+        retry_failed=True,
+        reprocess_completed=True,
+        pending_publish=False,
+    )
+    assert not _should_process_item(
+        "failed",
+        retry_failed=False,
+        reprocess_completed=True,
+        pending_publish=False,
+    )
+    assert _should_process_item(
+        "failed",
+        retry_failed=True,
+        reprocess_completed=False,
+        pending_publish=False,
+    )
 
 
 def test_canonicalize_youtube_and_instagram_links():
@@ -283,6 +317,7 @@ def test_local_cli_feature_commands_are_registered():
     assert "--limit" in option_names
     assert "--github-token" in option_names
     assert "--github-token-prompt" in option_names
+    assert "--reprocess-completed" in option_names
 
     destination_command = features_command.commands["check-destination"]
     destination_options = {
