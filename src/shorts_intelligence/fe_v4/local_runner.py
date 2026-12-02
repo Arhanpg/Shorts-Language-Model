@@ -1966,8 +1966,8 @@ class LocalFeatureRunner:
                             "canonical_url": item.url,
                             "media_sha256": record.get("media", {}).get("sha256"),
                             "created_at": datetime.now(UTC).isoformat(),
-                            "feature_engine_version": "4.2.2",
-                            "runner_version": "4.2.2",
+                            "feature_engine_version": "4.2.3",
+                            "runner_version": "4.2.3",
                             "artifacts": sorted(set(local_files + [feature_name])),
                             "training_views_directory": "training_views",
                             "source_media_retained": False,
@@ -2151,8 +2151,8 @@ class LocalFeatureRunner:
         elapsed = time.monotonic() - started
         report = {
             "schema_version": "shortslm.local-feature-run.v1",
-            "runner_version": "4.2.2",
-            "feature_engine_version": "4.2.2",
+            "runner_version": "4.2.3",
+            "feature_engine_version": "4.2.3",
             "input_dir": str(self.input_dir.resolve()),
             "mode": "local_only" if self.local_only else "github_publish",
             "output_directory": str(self.output_dir) if self.local_only else None,
