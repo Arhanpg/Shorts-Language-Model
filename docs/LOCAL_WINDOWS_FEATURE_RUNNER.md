@@ -1,4 +1,4 @@
-# Local-only laptop mode (v4.2.1)
+# Local-only laptop mode (v4.2.2)
 
 The runner now supports a local-only mode. It downloads and analyzes permitted YouTube Shorts/Instagram Reels on the Windows computer, does not resolve or validate a GitHub token, never contacts the GitHub API, and never publishes artifacts. Video-platform access is still required to acquire media.
 
@@ -6,11 +6,29 @@ Default durable output root:
 
 `F:\Personal features\ShortsLM-Personal-Features\personal_pilot\Local features`
 
-Each processed item is stored under `<output-root>\<youtube|instagram>\<media-id>\`. The folder contains the sanitized feature JSON, SFDL JSON, optional Tier-A Parquet, VLM annotation template, task-specific training JSONL views, training manifest, and `local-run-manifest.json`. Extractor stage-cache files are retained with the per-video output.
+Each processed item is stored under `<output-root>\\<youtube|instagram>\\<media-id>\\`. The folder contains the sanitized feature JSON, SFDL JSON, optional Tier-A Parquet, VLM annotation template, task-specific training JSONL views, training manifest, and `local-run-manifest.json`.
 
-Permanent deduplication state lives in the ShortsLM checkout at `<ShortsLM repo>\\.shortslm\\local_features.sqlite3`, not on the feature-output drive. The first run after this update migrates the previous `<output-root>\\.shortslm\\local_features_v4_1_4.sqlite3` database when it exists. Per-stage feature cache and run/failure reports also follow the project-local state root.
+Permanent deduplication state lives in the ShortsLM checkout at `<ShortsLM repo>\\.shortslm\\local_features.sqlite3`, not on the feature-output drive. The first run after this update migrates the previous `<output-root>\\.shortslm\\local_features_v4_1_4.sqlite3` database when it exists. Run at least once to complete this migration before deleting the old F: `.shortslm` state folder. Once migrated, the project-local database survives deletion/replacement of URL text files and deletion of F: feature folders.
 
-Temporary downloads and scratch files remain under `<output-root>\\.work\\`; final per-video features remain under the output root. The project-level SQLite database is the source of truth for completed platform/media IDs and survives deletion/replacement of the original URL text files and deletion of per-video feature folders. Do not delete `<ShortsLM repo>\\.shortslm\\local_features.sqlite3` during routine cleanup.
+Temporary MP4 downloads and scratch files remain under `<output-root>\\.work\\downloads\\`. The project-local `.shortslm` folder holds the SQLite job ledger, modality stage ledger, failure log, and run reports. Do not delete `<ShortsLM repo>\\.shortslm\\local_features.sqlite3` during routine cleanup.
+
+Normal pilot command:
+
+```powershell
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only
+```
+
+Repeat the same command with `--limit 1000` to process the next unseen batch. Completed IDs are always skipped; duplicate query parameters or alternate URL forms for the same platform ID normalize to one unique job. Atomic SQLite claims protect against two simultaneous runs selecting the same IDs. Active jobs have renewable leases; unfinished claims are released as `deferred` when a run exits.
+
+The legacy `--reprocess-completed` flag is ignored. It cannot bypass deduplication. For a deliberate one-time refresh of already completed feature bundles, use the separate local-only recovery command below. It selects only completed IDs and never adds unseen URLs:
+
+```powershell
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only --rebuild-completed
+```
+
+Existing bundles are backed up before rebuilding and restored, with the completed state retained, if a rebuild fails or is interrupted. Do not include `--rebuild-completed` in normal batches. Use `--retry-failed` only to retry permanent failures; deferred YouTube IDs are eligible on the next normal run.
+
+Check progress with `shorts-lm features status`.
 
 Start with the interrupted 25-video batch:
 
@@ -34,27 +52,30 @@ Use `--output-dir "F:\\somewhere\\else"` to override the default output root. Ch
 
 ---
 
-# Local Windows ShortsLM Feature Extraction (v4.2.1)
+# Local Windows ShortsLM Feature Extraction (v4.2.2)
 
 This is the native Windows CLI runner for the discovered YouTube Shorts and Instagram Reels URL lists. It does not use Google Colab.
 
-## v4.2.0 quality and throughput improvements
+## v4.2.2 quality and throughput improvements
 
-### OCR throughput
+### OCR throughput and language coverage
 
-The previous laptop run spent 136–744 seconds per clip inside OCR. The largest causes were the PP-OCRv5 **server detector**, PP-OCRv6 **medium fallback**, and CPU inference configured with oneDNN disabled. The new CPU OCR profile is one cached PP-OCRv6 small detector/recognizer pair:
+The previous laptop run spent 136–744 seconds per clip in OCR. The revised path uses one cached PP-OCRv6 small detector and a script-specific recognition model, with ONNX Runtime CPU inference, a 4–6-thread intra-op budget, sequential execution, and frame recognition batches. The graph optimization level is the numeric ONNX Runtime enum value `99` (`ORT_ENABLE_ALL`); the prior string value caused the 25 inspected v4.2.0 bundles to fail OCR initialization entirely.
 
-- `PP-OCRv6_small_det` + `PP-OCRv6_small_rec`, loaded once and reused across clips and language hints.
-- ONNX Runtime on CPU, using an explicit CPU execution provider, sequential execution and a 4–6-thread intra-op budget. This avoids Paddle's CPU executor overhead.
-- CPU thread budget adapts to the machine and is capped at 4–6 threads; recognition batches up to 8 text lines.
-- Document orientation, unwarping and text-line orientation remain disabled because Shorts/Reels frames are ordinary video frames, not photographed documents.
-- The OCR evidence limit remains 12 frames by default; this change does not silently reduce frame coverage.
+Recognizer selection is driven by Whisper's detected spoken language, which is only a hint for the on-screen script:
 
-The small profile trades a little model-level accuracy for much lower CPU cost than PP-OCRv6 medium. PaddleOCR's 2026-10-27 CPU benchmark reports PP-OCRv6 small at about 0.90 seconds/page using ONNX Runtime versus 1.23 seconds/page using Paddle Static; its PP-OCRv6 medium figures are 2.92 and 4.51 seconds/page respectively. These are vendor benchmark results on a 4-vCPU Intel Xeon, not a prediction of performance on your laptop. The small profile reports 84.1 detection H-mean and 81.3 recognition accuracy versus 86.2 and 83.2 for medium. These scores are also model benchmarks, not guaranteed accuracy on your Reels. The first clip may be slower while the model downloads and initializes; later clips reuse the same model. See the [PaddleOCR model guide](https://www.paddleocr.ai/latest/en/version3.x/pipeline_usage/OCR.html) and [CPU inference notes](https://paddleocr.dev/troubleshooting).
+- English and the PP-OCRv6 small Latin-script route use `PP-OCRv6_small_rec`.
+- Hindi and Marathi use the PP-OCRv5 Devanagari mobile recognizer.
+- Tamil uses the PP-OCRv5 Tamil mobile recognizer.
+- Telugu uses the PP-OCRv5 Telugu mobile recognizer.
+- Kannada uses the PP-OCRv3 Kannada mobile checkpoint and carries an extra review warning because model/language-code documentation differs.
+- Urdu/Sindhi/Arabic, Thai, Greek, and Cyrillic routes use their documented recognizers.
 
-### ASR and Windows process safety
+The ASR language does not prove the captions or overlays use that same script. All OCR spans remain review-needed; do not treat model confidence as a human-verified transcript. When there is no verified local recognizer for a script, OCR is marked `unavailable` and is not run with an unrelated recognizer. The current local PaddleOCR setup does not yet cover every Indian script, including Bengali, Gujarati, Malayalam, Odia and Punjabi. These languages need a separately validated scene-text model before OCR-dependent training; no English fallback is used.
 
-The persistent child worker now uses Faster-Whisper directly and does **not** import VidTrace or PaddlePaddle. The previous VidTrace shutdown path called a GPU cleanup routine that imported Paddle into the ASR child process while the parent process already held PaddleOCR, matching the `libpaddle.pyd` conflict in the Windows log. ASR remains one warm, serialized worker with timeout/restart protection; it continues to use CUDA when available and falls back to CPU on a CUDA error. GPU inference concurrency remains one to protect the 4 GB RTX 3050.
+The 12-frame evidence cap is retained. The recognizer cache is process-wide and bounded, so repeated languages reuse loaded models instead of initializing them for every video. See [PaddleOCR's current text-recognition model table](https://www.paddleocr.ai/latest/en/version3.x/module_usage/text_recognition.html) for model coverage.### ASR and Windows process safety
+
+The persistent child worker now uses Faster-Whisper directly and does **not** import VidTrace or PaddlePaddle. The previous VidTrace shutdown path called a GPU cleanup routine that imported Paddle into the ASR child process while the parent process already held PaddleOCR, matching the `libpaddle.pyd` conflict in the Windows log. ASR remains one warm, serialized worker with timeout/restart protection; startup now checks for the CUDA 12 cuBLAS and cuDNN 9 runtime libraries as well as the CTranslate2 device count. If a required DLL is missing, the run selects CPU deliberately and reports the missing library, rather than starting CUDA and paying for a failed initialization on each batch. GPU inference concurrency remains one to protect the 4 GB RTX 3050.
 
 ### Parallelism
 
@@ -86,7 +107,7 @@ Update the installed inference packages after merging the PR:
 python -m pip install --upgrade "paddleocr>=3.7,<4" "onnxruntime>=1.20,<2" "yt-dlp[default]>=2026.11.23"
 ```
 
-Do not use `--reprocess-completed`: this flag is now deprecated and ignored so completed URLs cannot repeat. The project-local ledger migrates completed IDs from the legacy F: database when present, and completed IDs remain excluded even if their feature folders or source URL files are deleted. Use `--retry-failed` only when you intend to retry prior permanent failures. Deferred YouTube IDs are selected automatically by the next normal run.
+Do not use `--reprocess-completed`: this flag is deprecated and ignored. The project-local ledger migrates completed IDs from the legacy F: database when present; those IDs remain excluded even if their feature folders or source URL files are deleted. Use `--rebuild-completed` only for a deliberate local-only repair of completed bundles; it rebuilds only completed IDs and never selects new URLs. Use `--retry-failed` only when you intend to retry prior permanent failures. Deferred YouTube IDs are selected automatically by the next normal run.
 
 ## Input files
 
@@ -105,8 +126,8 @@ The default scheduler interleaves Instagram and YouTube in stable round-robin or
 
 For each selected video, the runner:
 
-1. Downloads it into a unique temporary folder under .shortslm/local_feature_work_v4_1_4/downloads.
-2. Runs the v4.2.0 feature engine (FFprobe, full-duration visual sampling/proxies, audio features, Faster-Whisper ASR, cached PP-OCRv6 small text spans and QA, events, SFDL and optional Tier-A Parquet), then preserves downloader-supplied source metadata and creates an unlabeled VLM annotation template.
+1. Downloads it into a unique temporary folder under `<output-root>/.work/downloads` in local-only mode.
+2. Runs the v4.2.2 feature engine (FFprobe, full-duration visual sampling/proxies, audio features, Faster-Whisper ASR, cached PP-OCRv6 small text spans and QA, events, SFDL and optional Tier-A Parquet), then preserves downloader-supplied source metadata and creates an unlabeled VLM annotation template.
 3. Deletes the local media download after feature extraction is complete.
 4. Builds task-specific JSONL views for general-LM corpus curation, ASR segments, and VLM evidence, plus a training manifest. These are schema-ready views, not automatically approved training examples.
 5. Publishes that video's artifacts together in one Git tree/commit update to the private repository: **Arhanpg/ShortsLM-Personal-Features**.
@@ -162,7 +183,7 @@ The bounded producer/consumer queue prevents the whole 300k URL inventory or hun
 
 ASR and OCR CUDA availability are detected independently. For Faster-Whisper, `--device auto` checks the CTranslate2 device count and the runtime libraries required by the installed CTranslate2 build before selecting CUDA. On Windows, the current Faster-Whisper GPU requirements include CUDA 12 cuBLAS and cuDNN 9. Your uploaded terminal log showed `cublas64_12.dll` missing; the old detector reported a CUDA device but did not verify these DLLs, so the worker retried CUDA and fell back to CPU. The updated startup probe selects CPU deliberately and reports the missing library instead of repeating failed GPU initialization. With a usable ASR CUDA runtime, OCR defaults to CPU on the shared RTX 3050 4 GB GPU. The OCR ONNX setting is corrected to numeric value `99` (`ORT_ENABLE_ALL`) rather than the string that caused all OCR stages in your v4.2.0 pilot to fail.
 
-The v4.2.0 feature engine retains the 12-frame OCR evidence limit, ASR, audio analysis and full-duration visual sampling. It changes the CPU OCR model/runtime profile and safe process ownership; it does not claim Pose, VLM, music mood or source separation outputs that are not configured.
+The v4.2.2 feature engine retains the 12-frame OCR evidence limit, ASR, audio analysis and full-duration visual sampling. It changes the CPU OCR model/runtime profile and safe process ownership; it does not claim Pose, VLM, music mood or source separation outputs that are not configured.
 
 The `*.vlm-annotation.json` file is deliberately **UNLABELED**. It links hook-window, transcript, OCR, and visual-event evidence and defines targets for hook mechanisms, script/delivery, setup/escalation/payoff/CTA, visual storytelling, and engagement hypotheses. It does not assert a causal explanation for why a Reel received views. Baseline frame images are not exported, so this template is not yet VLM-training-ready. A later visual-asset-pack stage must retain selected frames in a suitable object store and add human-reviewed labels plus explicit model-training permission before fine-tuning.
 
