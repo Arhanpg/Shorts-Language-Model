@@ -188,6 +188,9 @@ def test_unavailable_optional_instagram_metadata_is_recorded_not_fatal():
 
 
 def test_youtube_bot_check_fails_fast_with_actionable_message(monkeypatch, tmp_path):
+    from shorts_intelligence.discovery import downloader as downloader_module
+
+    downloader_module._YOUTUBE_ACCESS_BLOCKED.clear()
     candidate = DiscoveredCandidate(
         platform="youtube",
         source_id="AbCdEf12345",
@@ -221,3 +224,23 @@ def test_youtube_bot_check_fails_fast_with_actionable_message(monkeypatch, tmp_p
         assert "PO-token" in message
     else:
         raise AssertionError("YouTube bot-check failures must be surfaced as DownloadError.")
+
+    assert downloader_module._YOUTUBE_ACCESS_BLOCKED.is_set()
+
+    class MustNotStartAnotherYoutubeDL:
+        def __init__(self, _options):
+            raise AssertionError("The run-level YouTube circuit breaker should stop new sessions.")
+
+    module.YoutubeDL = MustNotStartAnotherYoutubeDL
+    second_candidate = DiscoveredCandidate(
+        platform="youtube",
+        source_id="ZyXwVu98765",
+        canonical_url="https://www.youtube.com/shorts/ZyXwVu98765",
+        short_format_status="confirmed",
+    )
+    try:
+        _download_with_ytdlp(second_candidate, tmp_path)
+    except DownloadError as exc:
+        assert "paused for this run" in str(exc)
+    else:
+        raise AssertionError("The run-level YouTube circuit breaker should reject later URLs.")
