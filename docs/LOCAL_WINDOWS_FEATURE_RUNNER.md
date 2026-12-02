@@ -46,7 +46,7 @@ Local training JSONL files stay once under `training_views/`; they are no longer
 
 The downloader serializes YouTube extractor sessions and uses yt-dlp's request/download pacing (0.75 seconds between extraction requests and a random 5–10 second pre-download interval). Instagram downloads remain eligible to run concurrently. This deliberately trades some raw request speed for fewer guest-session rate-limit failures. yt-dlp's current extractor guidance recommends request pacing when guest sessions are rate-limited.
 
-YouTube controls are external to this program. HTTP 429, IP-based bot checks, private/deleted videos and login-gated content cannot be made universally downloadable by changing Python code. A bot-check failure is reported clearly and the runner stops retrying that URL within the current attempt; use `--retry-failed` after a later cooldown if you want to retry it.
+YouTube controls are external to this program. HTTP 429, IP-based bot checks, private/deleted videos and login-gated content cannot be made universally downloadable by changing Python code. A 429 or bot-check failure is reported clearly and opens a per-run YouTube circuit breaker: remaining YouTube URLs in that batch are deferred without starting more yt-dlp sessions, while Instagram downloads can continue. Those URLs are recorded as failed/skipped and can be retried with `--retry-failed` in a new process after a cooldown.
 
 An optional local proof-of-origin (PO) token provider can improve some yt-dlp YouTube requests without a Hugging Face token or YouTube account login. It is optional; the main pipeline does not require it.
 
