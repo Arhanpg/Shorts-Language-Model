@@ -84,8 +84,7 @@ _LANGUAGE_RECOGNIZERS = {
     "sck": ("devanagari_PP-OCRv5_mobile_rec", "PP-OCRv5_devanagari"),
     "ta": ("ta_PP-OCRv5_mobile_rec", "PP-OCRv5_tamil"),
     "te": ("te_PP-OCRv5_mobile_rec", "PP-OCRv5_telugu"),
-    # PaddleOCR's docs conflict on the 'ka' code (Georgian in one table, but
-    # its ka_* checkpoint is described as Kannada). Use the explicit checkpoint.
+    # PaddleOCR explicitly documents the ka_PP-OCRv3_mobile_rec checkpoint for Kannada.
     "kn": ("ka_PP-OCRv3_mobile_rec", "PP-OCRv3_kannada_review_required"),
     "ur": ("arabic_PP-OCRv5_mobile_rec", "PP-OCRv5_arabic"),
     "sd": ("arabic_PP-OCRv5_mobile_rec", "PP-OCRv5_arabic"),
@@ -133,11 +132,6 @@ def resolve_ocr_language(
             "on-screen text may use another or multiple scripts. Human-review "
             "OCR spans before using them as labels."
         )
-        if language == "kn":
-            note += (
-                " Kannada uses the explicit PP-OCRv3 ka checkpoint because "
-                "PaddleOCR documentation is inconsistent about the ka language code."
-            )
         return language, profile, note
 
     if language in _PP_OCRV5_LATIN_LANGUAGES:
