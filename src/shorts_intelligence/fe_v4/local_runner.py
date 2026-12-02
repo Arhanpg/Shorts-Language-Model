@@ -405,7 +405,7 @@ class GitHubFeaturePublisher:
                 if login:
                     raise RuntimeError(
                         f"GitHub returned HTTP 404 for {self.repository}. It authenticated "
-                        f"this token as @{login}, but the account cannot see that repository. "
+                        f"this token as @{login}, but it cannot see {self.repository}. "
                         "This is not a token-format problem. Confirm the "
                         "repository exists at the exact owner/name, then edit the fine-grained "
                         "token and set Repository access to 'Only select repositories' with "
