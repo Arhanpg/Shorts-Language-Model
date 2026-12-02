@@ -20,6 +20,10 @@ class DownloadError(RuntimeError):
     """A source-specific downloader could not produce a local MP4."""
 
 
+class DownloadDeferredError(DownloadError):
+    """A URL was deferred because its source is temporarily rate-limited or blocked."""
+
+
 # Keep YouTube extractor sessions serialized across download-worker threads. Other
 # platform downloads remain concurrent; yt-dlp also applies bounded request pacing.
 _YOUTUBE_DOWNLOAD_LOCK = threading.Lock()
@@ -199,10 +203,10 @@ def _download_with_ytdlp(candidate: DiscoveredCandidate, output_dir: Path) -> Pa
         )
         with download_guard:
             if candidate.platform == "youtube" and _YOUTUBE_ACCESS_BLOCKED.is_set():
-                raise DownloadError(
+                raise DownloadDeferredError(
                     "YouTube downloads are paused for this run after an earlier 429 "
                     "or bot-verification response. Instagram downloads can continue. "
-                    "Start a new run after a cooldown to retry YouTube URLs."
+                    "This URL is deferred for the next run after a cooldown."
                 )
             try:
                 with YoutubeDL(options) as ydl:
@@ -228,11 +232,11 @@ def _download_with_ytdlp(candidate: DiscoveredCandidate, output_dir: Path) -> Pa
     except Exception as exc:
         detail = str(exc)
         if candidate.platform == "youtube" and _is_youtube_guest_block(exc):
-            raise DownloadError(
+            raise DownloadDeferredError(
                 "YouTube refused this anonymous request (rate limit or bot verification). "
-                "The runner stopped this URL instead of repeatedly retrying it. "
-                "Wait for the cooldown and retry later; an optional yt-dlp PO-token "
-                "provider may help, but it cannot guarantee access from a blocked IP. "
+                "The runner paused further YouTube requests for this batch and deferred "
+                "this URL. A fresh run after a cooldown can retry it; an optional yt-dlp "
+                "PO-token provider may help but cannot guarantee access from a blocked IP. "
                 f"Original error: {detail}"
             ) from exc
         raise DownloadError(f"yt-dlp failed for {candidate.canonical_url}: {detail}") from exc
