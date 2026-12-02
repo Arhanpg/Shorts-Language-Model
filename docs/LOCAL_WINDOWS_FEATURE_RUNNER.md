@@ -43,12 +43,12 @@ This is the native Windows CLI runner for the discovered YouTube Shorts and Inst
 The previous laptop run spent 136–744 seconds per clip inside OCR. The largest causes were the PP-OCRv5 **server detector**, PP-OCRv6 **medium fallback**, and CPU inference configured with oneDNN disabled. The new CPU OCR profile is one cached PP-OCRv6 small detector/recognizer pair:
 
 - `PP-OCRv6_small_det` + `PP-OCRv6_small_rec`, loaded once and reused across clips and language hints.
-- Paddle's `paddle_static` engine with oneDNN enabled on CPU.
+- ONNX Runtime on CPU, using an explicit CPU execution provider, sequential execution and a 4–6-thread intra-op budget. This avoids Paddle's CPU executor overhead.
 - CPU thread budget adapts to the machine and is capped at 4–6 threads; recognition batches up to 8 text lines.
 - Document orientation, unwarping and text-line orientation remain disabled because Shorts/Reels frames are ordinary video frames, not photographed documents.
 - The OCR evidence limit remains 12 frames by default; this change does not silently reduce frame coverage.
 
-The small profile trades a little model-level accuracy for much lower CPU cost than PP-OCRv6 medium. Vendor reference numbers list PP-OCRv6 small at 84.1 detection H-mean and 81.3 recognition accuracy versus 86.2 and 83.2 for medium; those are model benchmarks, not a guarantee of accuracy on your Reels. The first clip may be slower while the model downloads and initializes; later clips reuse the same model. See the [PaddleOCR model guide](https://www.paddleocr.ai/latest/en/version3.x/pipeline_usage/OCR.html) and [CPU inference notes](https://paddleocr.dev/troubleshooting).
+The small profile trades a little model-level accuracy for much lower CPU cost than PP-OCRv6 medium. PaddleOCR's 2026-10-27 CPU benchmark reports PP-OCRv6 small at about 0.90 seconds/page using ONNX Runtime versus 1.23 seconds/page using Paddle Static; its PP-OCRv6 medium figures are 2.92 and 4.51 seconds/page respectively. These are vendor benchmark results on a 4-vCPU Intel Xeon, not a prediction of performance on your laptop. The small profile reports 84.1 detection H-mean and 81.3 recognition accuracy versus 86.2 and 83.2 for medium. These scores are also model benchmarks, not guaranteed accuracy on your Reels. The first clip may be slower while the model downloads and initializes; later clips reuse the same model. See the [PaddleOCR model guide](https://www.paddleocr.ai/latest/en/version3.x/pipeline_usage/OCR.html) and [CPU inference notes](https://paddleocr.dev/troubleshooting).
 
 ### ASR and Windows process safety
 
@@ -81,7 +81,7 @@ The updated `yt-dlp[default]` dependency includes the EJS support package. The d
 Update the installed inference packages after merging the PR:
 
 ```powershell
-python -m pip install --upgrade "paddleocr>=3.7,<4" "yt-dlp[default]>=2026.11.23"
+python -m pip install --upgrade "paddleocr>=3.7,<4" "onnxruntime>=1.20,<2" "yt-dlp[default]>=2026.11.23"
 ```
 
 For your interrupted 25-video batch, use `--reprocess-completed` once to regenerate completed videos with the new OCR profile and `--retry-failed` to retry prior failures. The backup/restore mechanism preserves existing outputs if reprocessing fails. After this batch is reviewed, omit both flags for normal resume runs.
