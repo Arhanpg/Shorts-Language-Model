@@ -404,8 +404,9 @@ class GitHubFeaturePublisher:
                     )
                 if login:
                     raise RuntimeError(
-                        f"GitHub authenticated this token as @{login}, but it cannot see "
-                        f"{self.repository}. This is not a token-format problem. Confirm the "
+                        f"GitHub returned HTTP 404 for {self.repository}. It authenticated "
+                        f"this token as @{login}, but the account cannot see that repository. "
+                        "This is not a token-format problem. Confirm the "
                         "repository exists at the exact owner/name, then edit the fine-grained "
                         "token and set Repository access to 'Only select repositories' with "
                         f"{self.repository.split('/', 1)[1]} selected (or use a classic PAT "
