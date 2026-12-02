@@ -336,6 +336,10 @@ class LocalFeatureStore:
                 }
                 for item in inventory:
                     current = states.get(item.key)
+                    if rebuild_completed and (
+                        current is None or str(current["status"]) != "completed"
+                    ):
+                        continue
                     if current is not None:
                         status = str(current["status"])
                         if status == "completed" and not rebuild_completed:
@@ -1800,11 +1804,14 @@ class LocalFeatureRunner:
         skipped_completed += claim_stats["completed"]
         skipped_failed += claim_stats["failed"]
         if not selected:
-            console.print(
-                "[green]No new URLs were claimable.[/green] "
-                f"Completed skipped: {skipped_completed:,}; "
-                f"already claimed by another run: {claim_stats['active']:,}.",
-            )
+            if self.rebuild_completed:
+                console.print("[green]No completed feature bundles remain in this input inventory to rebuild.[/green]")
+            else:
+                console.print(
+                    "[green]No new URLs were claimable.[/green] "
+                    f"Completed skipped: {skipped_completed:,}; "
+                    f"already claimed by another run: {claim_stats['active']:,}.",
+                )
             return {
                 "inventory": len(inventory),
                 "skipped_completed": skipped_completed,
