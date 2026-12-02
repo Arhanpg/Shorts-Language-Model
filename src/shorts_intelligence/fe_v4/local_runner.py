@@ -942,6 +942,37 @@ def _should_process_item(
     return not (item_status == "failed" and not retry_failed)
 
 
+def _backup_local_output(output_dir: Path) -> Path | None:
+    """Move an existing output folder aside before a replacement attempt."""
+    output_dir = output_dir.expanduser().resolve()
+    backup_dir = output_dir.with_name(f".{output_dir.name}.reprocess-backup")
+    if backup_dir.exists():
+        if output_dir.exists():
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        else:
+            backup_dir.replace(output_dir)
+    if not output_dir.exists():
+        return None
+    backup_dir.parent.mkdir(parents=True, exist_ok=True)
+    output_dir.replace(backup_dir)
+    return backup_dir
+
+
+def _restore_local_output(output_dir: Path, backup_dir: Path | None) -> None:
+    if backup_dir is None or not backup_dir.exists():
+        return
+    output_dir = output_dir.expanduser().resolve()
+    if output_dir.exists():
+        shutil.rmtree(output_dir, ignore_errors=True)
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    backup_dir.replace(output_dir)
+
+
+def _discard_local_backup(backup_dir: Path | None) -> None:
+    if backup_dir is not None and backup_dir.exists():
+        shutil.rmtree(backup_dir, ignore_errors=True)
+
+
 def _copy_local_artifacts(
     files: dict[str, Path],
     output_dir: Path,
@@ -1006,6 +1037,7 @@ class LocalFeatureRunner:
         self.output_dir = (output_dir or (self.state_root / "local_feature_outputs")).expanduser().resolve()
         if self.local_only:
             self.output_dir.mkdir(parents=True, exist_ok=True)
+        self._reprocess_backups: dict[tuple[str, str], tuple[Path, Path]] = {}
         self.asr_model = asr_model
         self.device_option = device
         self.asr_timeout_seconds = asr_timeout_seconds
@@ -1032,9 +1064,30 @@ class LocalFeatureRunner:
 
     def close(self) -> None:
         try:
+            for output_dir, backup_dir in list(self._reprocess_backups.values()):
+                _restore_local_output(output_dir, backup_dir)
+            self._reprocess_backups.clear()
             self.store.close()
         finally:
             shutdown_persistent_asr_worker()
+
+    def _backup_existing_output(self, item: URLItem) -> None:
+        if not self.local_only:
+            return
+        output_dir = self.output_dir / item.platform / item.media_id
+        backup_dir = _backup_local_output(output_dir)
+        if backup_dir is not None:
+            self._reprocess_backups[item.key] = (output_dir, backup_dir)
+
+    def _restore_existing_output(self, item: URLItem) -> None:
+        previous = self._reprocess_backups.pop(item.key, None)
+        if previous is not None:
+            _restore_local_output(*previous)
+
+    def _discard_existing_output_backup(self, item: URLItem) -> None:
+        previous = self._reprocess_backups.pop(item.key, None)
+        if previous is not None:
+            _discard_local_backup(previous[1])
 
     def _cleanup_completed_outputs(self) -> int:
         """Finish local cleanup interrupted after a remote upload was confirmed."""
@@ -1381,6 +1434,7 @@ class LocalFeatureRunner:
             }
 
         for item in selected:
+            self._backup_existing_output(item)
             self.store.queue(item)
 
         results_queue: Queue[Any] = Queue(maxsize=max(2, self.feature_workers * 2))
@@ -1465,6 +1519,7 @@ class LocalFeatureRunner:
                             encoding="utf-8",
                         )
                         self.store.mark_local_completed(item, output_dir)
+                        self._discard_existing_output_backup(item)
                         feature_values = record.get("features", {})
 
                         def _local_value(name: str, values: dict[str, Any] = feature_values) -> Any:
@@ -1536,6 +1591,7 @@ class LocalFeatureRunner:
                     partial_root = self.output_dir if self.local_only else self.work_dir / "features"
                     partial_output_dir = partial_root / item.platform / item.media_id
                     shutil.rmtree(partial_output_dir, ignore_errors=True)
+                    self._restore_existing_output(item)
 
         try:
             with feature_pool:
@@ -1564,6 +1620,7 @@ class LocalFeatureRunner:
                         state = "deferred" if is_deferred else "failed"
                         stage = "download_deferred" if is_deferred else "download"
                         self.store.set_status(item, state, f"{type(error).__name__}: {error}")
+                        self._restore_existing_output(item)
                         _append_jsonl(self.failed_log, {
                             "platform": item.platform, "media_id": item.media_id, "url": item.url,
                             "stage": stage, "error": f"{type(error).__name__}: {error}",
