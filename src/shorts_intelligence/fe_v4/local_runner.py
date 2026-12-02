@@ -314,6 +314,7 @@ class LocalFeatureStore:
         limit: int,
         lease_owner: str,
         retry_failed: bool,
+        rebuild_completed: bool = False,
         lease_seconds: int = 120,
     ) -> tuple[list[URLItem], dict[str, int]]:
         """Atomically reserve only unseen/retryable IDs; completed IDs are immutable skips."""
@@ -337,7 +338,7 @@ class LocalFeatureStore:
                     current = states.get(item.key)
                     if current is not None:
                         status = str(current["status"])
-                        if status == "completed":
+                        if status == "completed" and not rebuild_completed:
                             stats["completed"] += 1
                             continue
                         if status == "pending_publish":
@@ -1196,10 +1197,11 @@ def _should_process_item(
     retry_failed: bool,
     reprocess_completed: bool,
     pending_publish: bool,
+    rebuild_completed: bool = False,
 ) -> bool:
     if pending_publish or item_status == "pending_publish":
         return False
-    if item_status == "completed":
+    if item_status == "completed" and not rebuild_completed:
         return False
     return not (item_status == "failed" and not retry_failed)
 
@@ -1321,6 +1323,7 @@ class LocalFeatureRunner:
         output_dir: Path | None = None, ocr_device: str = "auto",
         retry_failed: bool = False,
         reprocess_completed: bool = False,
+        rebuild_completed: bool = False,
         instagram_session_username: str | None = None,
         instagram_session_file: Path | None = None, dry_run: bool = False,
     ):
@@ -1353,6 +1356,9 @@ class LocalFeatureRunner:
         self.ocr_max_frames = ocr_max_frames
         self.retry_failed = retry_failed
         self.reprocess_completed = reprocess_completed
+        self.rebuild_completed = rebuild_completed
+        if self.rebuild_completed and not self.local_only:
+            raise ValueError("--rebuild-completed is available only with --local-only.")
         self.instagram_session_username = instagram_session_username
         self.instagram_session_file = instagram_session_file
         self.dry_run = dry_run
