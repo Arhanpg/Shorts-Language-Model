@@ -2090,8 +2090,9 @@ class LocalFeatureRunner:
             "input_dir": str(self.input_dir.resolve()),
             "mode": "local_only" if self.local_only else "github_publish",
             "output_directory": str(self.output_dir) if self.local_only else None,
-            "completed_ids_are_immutable": True,
+            "completed_ids_are_immutable_in_normal_runs": True,
             "legacy_reprocess_flag_ignored": self.reprocess_completed,
+            "rebuild_completed_mode": self.rebuild_completed,
             "legacy_rows_migrated": self.legacy_rows_migrated,
             "destination_repo": self.publisher.repository if self.publisher else None,
             "destination_branch": self.publisher.branch if self.publisher else None,
@@ -2404,7 +2405,11 @@ def run_local_features(
     ),
     reprocess_completed: bool = typer.Option(
         False, "--reprocess-completed",
-        help="Deprecated compatibility flag; completed media IDs are always skipped.",
+        help="Deprecated compatibility flag; completed media IDs are skipped.",
+    ),
+    rebuild_completed: bool = typer.Option(
+        False, "--rebuild-completed",
+        help="Local-only one-time refresh of already completed IDs; does not select new URLs.",
     ),
     dry_run: bool = typer.Option(False, "--dry-run"),
 ) -> None:
@@ -2452,6 +2457,7 @@ def run_local_features(
             ocr_device=ocr_device,
             retry_failed=retry_failed,
             reprocess_completed=reprocess_completed,
+            rebuild_completed=rebuild_completed,
             instagram_session_username=instagram_session_username,
             instagram_session_file=instagram_session_file, dry_run=dry_run,
         )
