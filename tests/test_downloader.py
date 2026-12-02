@@ -244,3 +244,4 @@ def test_youtube_bot_check_fails_fast_with_actionable_message(monkeypatch, tmp_p
         assert "paused for this run" in str(exc)
     else:
         raise AssertionError("The run-level YouTube circuit breaker should reject later URLs.")
+    downloader_module._YOUTUBE_ACCESS_BLOCKED.clear()
