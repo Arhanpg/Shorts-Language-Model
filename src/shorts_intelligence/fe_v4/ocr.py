@@ -44,6 +44,16 @@ _LANGUAGE_ALIASES: dict[str, str] = {
     "arabic": "ar",
     "russian": "ru",
     "greek": "el",
+    "chinese": "ch",
+    "zh": "ch",
+    "zh-cn": "ch",
+    "zh-hans": "ch",
+    "traditional chinese": "chinese_cht",
+    "zh-tw": "chinese_cht",
+    "japanese": "japan",
+    "ja": "japan",
+    "korean": "ko",
+    "ko": "ko",
 }
 _PP_OCRV6_LANGUAGES = {
     "af", "az", "bs", "ca", "cs", "cy", "da", "de", "en", "es", "et",
@@ -78,6 +88,7 @@ _LANGUAGE_RECOGNIZERS = {
     "el": ("el_PP-OCRv5_mobile_rec", "PP-OCRv5_greek"),
     "ru": ("cyrillic_PP-OCRv5_mobile_rec", "PP-OCRv5_cyrillic"),
     "be": ("eslav_PP-OCRv5_mobile_rec", "PP-OCRv5_east_slavic"),
+    "ko": ("korean_PP-OCRv3_mobile_rec", "PP-OCRv3_korean"),
 }
 _UNSUPPORTED_INDIAN_LANGUAGES = {
     "as", "asm", "assamese", "bn", "ben", "bengali", "gu", "guj", "gujarati",
