@@ -18,7 +18,7 @@ from shorts_intelligence.telemetry.audio import analyze_audio
 
 from .contracts import ClipFeaturesV4, Event, FeatureValue, ModalityStatus
 from .ledger import StageLedger
-from .ocr import extract_ocr_features
+from .ocr import extract_ocr_features, resolve_ocr_language
 from .physics import compile_events, cut_beat_sync, hook_physics
 from .router import route_archetype
 from .serialization import write_parquet, write_tier_b
@@ -433,19 +433,24 @@ def extract_v4(
             asr = asr_future.result()
 
 
+    ocr_language, ocr_profile, _ocr_language_note = resolve_ocr_language(
+        asr.get("detected_language")
+    )
     ocr_config = {
         "enabled": enable_ocr,
         "max_frames": ocr_max_frames,
         "confidence_threshold": ocr_confidence_threshold,
         "prefer_gpu": ocr_prefer_gpu,
         "provider": "paddleocr-3-process-cache",
-        "model_profile": "PP-OCRv6_small_det+PP-OCRv6_small_rec",
+        "model_profile": f"PP-OCRv6_small_det+{ocr_profile}",
+        "source_language": asr.get("detected_language"),
+        "recognition_language_route": ocr_language,
         "engine": "onnxruntime-cpu",
         "engine_config": "sequential-cpu-execution-graph-optimization-99",
         "graph_optimization_level": 99,
         "cpu_threads": "adaptive-4-to-6",
         "recognition_batch_size": 8,
-        "revision": "4.2.1",
+        "revision": "4.2.2",
     }
     ocr = run_optional_stage(
         "ocr",
