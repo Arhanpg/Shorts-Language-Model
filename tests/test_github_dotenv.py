@@ -44,7 +44,7 @@ def test_accessible_token_selector_falls_back_to_classic(monkeypatch):
             return "head-sha"
 
     monkeypatch.setattr(local_runner, "GitHubFeaturePublisher", FakePublisher)
-    token, publisher = local_runner._select_accessible_github_token(
+    token, publisher, label = local_runner._select_accessible_github_token(
         [
             ("fine-grained .env token", "fine-token"),
             ("classic .env token", "classic-token"),
@@ -55,6 +55,7 @@ def test_accessible_token_selector_falls_back_to_classic(monkeypatch):
     )
     assert attempts == ["fine-token", "classic-token"]
     assert token == "classic-token"
+    assert label == "classic .env token"
     assert publisher.get_branch_head() == "head-sha"
 
 
