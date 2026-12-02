@@ -54,6 +54,7 @@ _OCR_RECOGNIZERS = {
     "el": ("el_PP-OCRv5_mobile_rec", "pp-ocrv5-greek"),
     "ru": ("cyrillic_PP-OCRv5_mobile_rec", "pp-ocrv5-cyrillic"),
     "be": ("eslav_PP-OCRv5_mobile_rec", "pp-ocrv5-east-slavic"),
+    "ko": ("korean_PP-OCRv3_mobile_rec", "pp-ocrv3-korean"),
 }
 _OCR_CPU_THREADS = max(4, min(6, (os.cpu_count() or 8) // 2))
 _OCR_RECOGNITION_BATCH_SIZE = 8
