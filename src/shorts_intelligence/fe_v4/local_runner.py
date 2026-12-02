@@ -1721,7 +1721,8 @@ class LocalFeatureRunner:
 
         current_states = self.store.states()
         skipped_completed = sum(
-            1 for item in inventory if current_states.get(item.key) == "completed"
+            1 for item in inventory
+            if current_states.get(item.key) == "completed" and not self.rebuild_completed
         )
         skipped_failed = sum(
             1 for item in inventory
@@ -1734,7 +1735,10 @@ class LocalFeatureRunner:
         proposed: list[URLItem] = []
         for item in inventory:
             item_status = current_states.get(item.key)
-            if not _should_process_item(
+            if self.rebuild_completed:
+                if item_status != "completed":
+                    continue
+            elif not _should_process_item(
                 item_status,
                 retry_failed=self.retry_failed,
                 reprocess_completed=False,
@@ -1744,6 +1748,7 @@ class LocalFeatureRunner:
             if (
                 remote_tree_truncated
                 and self.publisher is not None
+                and not self.rebuild_completed
                 and len(proposed) < self.limit
                 and self.publisher.has_feature(item.platform, item.media_id)
             ):
@@ -1751,10 +1756,6 @@ class LocalFeatureRunner:
                 skipped_completed += 1
                 continue
             proposed.append(item)
-            # When GitHub's tree response is truncated, limit remote existence
-            # probes; the local-only path scans the full inventory so atomic
-            # claiming can fill the next batch even if another process has leased
-            # the first several IDs.
             if (
                 remote_tree_truncated
                 and self.publisher is not None
@@ -1764,9 +1765,9 @@ class LocalFeatureRunner:
 
         if self.dry_run:
             preview = proposed[:self.limit]
+            mode = "completed feature bundles to rebuild" if self.rebuild_completed else "new unique videos"
             console.print(
-                f"[bold green]Dry run:[/bold green] next batch = {len(preview):,} "
-                "uncompleted unique videos."
+                f"[bold green]Dry run:[/bold green] next batch = {len(preview):,} {mode}.
             )
             for item in preview[:20]:
                 console.print(f"  {item.platform}: {item.media_id}  {item.url}")
@@ -1777,6 +1778,7 @@ class LocalFeatureRunner:
                 "selected": len(preview),
                 "dry_run": True,
                 "state_database": str(self.state_db),
+                "rebuild_completed": self.rebuild_completed,
             }
 
         selected, claim_stats = self.store.claim_batch(
@@ -1784,6 +1786,7 @@ class LocalFeatureRunner:
             limit=self.limit,
             lease_owner=self.lease_owner,
             retry_failed=self.retry_failed,
+            rebuild_completed=self.rebuild_completed,
         )
         skipped_completed += claim_stats["completed"]
         skipped_failed += claim_stats["failed"]
@@ -1791,7 +1794,7 @@ class LocalFeatureRunner:
             console.print(
                 "[green]No new URLs were claimable.[/green] "
                 f"Completed skipped: {skipped_completed:,}; "
-                f"already claimed by another run: {claim_stats['active']:,}."
+                f"already claimed by another run: {claim_stats['active']:,}.",
             )
             return {
                 "inventory": len(inventory),
@@ -1802,12 +1805,18 @@ class LocalFeatureRunner:
                 "pending_publish_failures": pending_failures,
                 "failed_or_pending_this_run": pending_failures,
                 "state_database": str(self.state_db),
+                "rebuild_completed": self.rebuild_completed,
             }
 
+        if self.rebuild_completed:
+            console.print(
+                f"[yellow]Rebuilding {len(selected):,} completed feature bundle(s) only. "
+                "No new or unfinished URLs are included in this mode.[/yellow]"
+            )
         if self.reprocess_completed:
             console.print(
                 "[yellow]Ignoring --reprocess-completed: completed media IDs are immutable "
-                "deduplication records and will never be selected again.[/yellow]"
+                "in normal batch mode. Use --rebuild-completed for an explicit local-only refresh.[/yellow]"
             )
         if self.legacy_rows_migrated:
             console.print(
@@ -1815,6 +1824,13 @@ class LocalFeatureRunner:
                 f"project-local ledger: {self.state_db}[/green]"
             )
 
+        if self.rebuild_completed:
+            try:
+                for item in selected:
+                    self._backup_existing_output(item)
+            except Exception:
+                self.store.release_claims(self.lease_owner)
+                raise
         results_queue: Queue[Any] = Queue(maxsize=max(2, self.feature_workers * 2))
         stop_producer = Event()
         producer_done = Event()
