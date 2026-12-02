@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from shorts_intelligence.schemas import FrameEvidence, OCRSpan
-from shorts_intelligence.telemetry.ocr import run_ocr
+from shorts_intelligence.telemetry.ocr import _freeze_cache_value, run_ocr
 
 
 def test_paddleocr_v3_uses_ppocrv6_small_and_onnxruntime_for_cpu(monkeypatch):
@@ -226,3 +226,31 @@ def test_process_wide_ocr_cache_is_shared_between_threads():
     assert len(constructor_calls) == 1
     assert len({id(engine) for engine, _version, _hit in results}) == 1
     assert sum(cache_hit for _engine, _version, cache_hit in results) == 7
+
+
+
+def test_ocr_onnxruntime_engine_config_has_deterministic_cache_key():
+    first = {
+        "engine": "onnxruntime",
+        "engine_config": {
+            "device_type": "cpu",
+            "providers": ["CPUExecutionProvider"],
+            "intra_op_num_threads": 6,
+            "inter_op_num_threads": 1,
+        },
+    }
+    second = {
+        "engine_config": {
+            "inter_op_num_threads": 1,
+            "intra_op_num_threads": 6,
+            "providers": ["CPUExecutionProvider"],
+            "device_type": "cpu",
+        },
+        "engine": "onnxruntime",
+    }
+
+    first_key = _freeze_cache_value(first)
+    second_key = _freeze_cache_value(second)
+
+    assert first_key == second_key
+    assert hash(first_key) == hash(second_key)
