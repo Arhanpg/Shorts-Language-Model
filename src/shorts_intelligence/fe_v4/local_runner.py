@@ -1677,6 +1677,18 @@ class LocalFeatureRunner:
             f"ASR={self.devices['asr_device']} | "
             f"OCR={'cuda' if self.devices['ocr_prefer_gpu'] else 'cpu'}"
         )
+        if self.devices["asr_device"] == "cpu" and self.devices.get("asr_cuda_missing_libraries"):
+            console.print(
+                "[yellow]Faster-Whisper CUDA unavailable; using CPU because these runtime "
+                "libraries could not be loaded: "
+                + ", ".join(self.devices["asr_cuda_missing_libraries"])
+                + ".[/yellow]"
+            )
+        if self.reprocess_completed:
+            console.print(
+                "[yellow]--reprocess-completed is deprecated and ignored. "
+                "Completed video IDs remain excluded permanently by the local ledger.[/yellow]"
+            )
         console.print(
             f"[bold]Parallelism:[/bold] downloads={self.download_workers} | "
             f"feature jobs={self.feature_workers} | GPU inference concurrency=1"
@@ -2038,7 +2050,9 @@ class LocalFeatureRunner:
             "input_dir": str(self.input_dir.resolve()),
             "mode": "local_only" if self.local_only else "github_publish",
             "output_directory": str(self.output_dir) if self.local_only else None,
-            "reprocess_completed": self.reprocess_completed,
+            "completed_ids_are_immutable": True,
+            "legacy_reprocess_flag_ignored": self.reprocess_completed,
+            "legacy_rows_migrated": self.legacy_rows_migrated,
             "destination_repo": self.publisher.repository if self.publisher else None,
             "destination_branch": self.publisher.branch if self.publisher else None,
             "destination_prefix": self.destination_prefix if self.publisher else None,
@@ -2051,6 +2065,11 @@ class LocalFeatureRunner:
             "download_workers": self.download_workers,
             "feature_workers": self.feature_workers,
             "devices": self.devices,
+            "state_migration": {
+                "legacy_rows_migrated": self.legacy_rows_migrated,
+                "completed_ids_immutable": True,
+                "atomic_claim_leases_seconds": 120,
+            },
             "inference_runtime": {
                 "asr_worker": "persistent_faster_whisper_only_worker",
                 "asr_timeout_seconds": self.asr_timeout_seconds,
