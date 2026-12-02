@@ -1,4 +1,4 @@
-# Local Windows ShortsLM Feature Extraction (v4.1.3)
+# Local Windows ShortsLM Feature Extraction (v4.1.4)
 
 This is the native Windows CLI runner for the discovered YouTube Shorts and Instagram Reels URL lists. It does not use Google Colab.
 
@@ -22,9 +22,10 @@ For each selected video, the runner:
 1. Downloads it into a unique temporary folder under .shortslm/local_feature_work_v4_1_4/downloads.
 2. Runs the v4.1.3 feature engine (FFprobe, visual sampling/proxies, audio features, Faster-Whisper ASR, PaddleOCR text spans and QA, events, SFDL and optional Tier-A Parquet), then preserves downloader-supplied source metadata and creates an unlabeled VLM annotation template (local runner revision v4.1.4).
 3. Deletes the local media download after feature extraction is complete.
-4. Publishes that video's artifacts together in one Git tree/commit update to the private repository: **Arhanpg/ShortsLM-Personal-Features**.
-5. Marks the URL completed in SQLite only after the GitHub branch update succeeds.
-6. Deletes the local feature directory after the confirmed upload.
+4. Builds task-specific JSONL views for general-LM corpus curation, ASR segments, and VLM evidence, plus a training manifest. These are schema-ready views, not automatically approved training examples.
+5. Publishes that video's artifacts together in one Git tree/commit update to the private repository: **Arhanpg/ShortsLM-Personal-Features**.
+6. Marks the URL completed in SQLite only after the GitHub branch update succeeds.
+7. Deletes the local feature directory after the confirmed upload.
 
 Remote paths use:
 
@@ -35,6 +36,10 @@ The companion artifacts are:
 - {media_id}.sfdl.json
 - {media_id}.tier-a.parquet (optional)
 - {media_id}.vlm-annotation.json (unlabeled annotation template; not a training label)
+- {media_id}.training-general-lm.jsonl (machine-evidence context; no generated target labels)
+- {media_id}.training-asr.jsonl (timestamped ASR segments; audio asset and human transcript verification still required)
+- {media_id}.training-vlm.jsonl (evidence references; frame/video assets and reviewed labels still required)
+- {media_id}.training-manifest.json (schema, quality and eligibility gates)
 
 No absolute laptop paths are retained in the uploaded feature JSON.
 
@@ -74,6 +79,30 @@ ASR and OCR CUDA availability are detected independently. With --device auto --o
 The v4.1.3 feature engine retains the configured feature extraction path. This runner does not lower OCR sample count or disable ASR/audio analysis to improve throughput. It does not claim Pose, VLM, music mood or source separation outputs that are not configured in v4.1.3.
 
 The `*.vlm-annotation.json` file is deliberately **UNLABELED**. It links hook-window, transcript, OCR, and visual-event evidence and defines targets for hook mechanisms, script/delivery, setup/escalation/payoff/CTA, visual storytelling, and engagement hypotheses. It does not assert a causal explanation for why a Reel received views. Baseline frame images are not exported, so this template is not yet VLM-training-ready. A later visual-asset-pack stage must retain selected frames in a suitable object store and add human-reviewed labels plus explicit model-training permission before fine-tuning.
+
+## Training-readiness contract
+
+The extraction run emits task-specific JSONL views per clip. They distinguish data-format readiness from permission and label readiness:
+
+- General-LM view: transcript/OCR evidence is supplied as context; target text is null. Use it for curation and human-authored instruction examples, not as a fabricated answer.
+- ASR view: one timestamped row per machine-generated speech segment, with language/script and quality flags. It is not fully ASR-trainable until the matching audio segment is retained/exported and the transcript is reviewed.
+- VLM view: timestamped evidence references plus transcript/OCR context. It is not VLM-trainable until frame/video assets are exported, linked, and human annotations are added.
+- Manifest: records modality counts, schema versions, rights status and explicit blocking reasons.
+
+No automatic extractor can guarantee high-quality ground truth for every clip. ASR/OCR output can contain errors, proxy visual features are not semantic labels, and popularity metrics are not causal explanations. All generated rows remain `training_eligible: false` until a separate audited curation workflow supplies permission, required media assets, and human-reviewed targets. This prevents silently training on unlicensed media or treating model predictions as ground truth.
+
+## GitHub HTTP 404 diagnosis
+
+A fresh token alone does not prove that it can access a private repository. GitHub returns 404 when the authenticated account cannot see a private repository. The updated preflight performs a second `GET /user` identity check after a repository 404 and reports whether the token belongs to a different GitHub account or whether the authenticated account lacks repository visibility. It never prints the token and still stops before downloading videos.
+
+For a fine-grained token:
+1. Resource owner must be the account/organization that owns the destination repository.
+2. Repository access must include the exact **ShortsLM-Personal-Features** repository.
+3. Repository permissions must include **Metadata: Read** and **Contents: Read and write**.
+4. If GitHub displays a pending organization approval state, an organization owner must approve it. Complete SSO authorization if required.
+5. Verify the browser URL is exactly `https://github.com/Arhanpg/ShortsLM-Personal-Features` and the branch `main` exists.
+
+If the repository URL itself returns 404 while signed into the expected account in a browser, the repository owner/name or account membership must be corrected before any CLI token can work.
 
 ## Windows installation
 

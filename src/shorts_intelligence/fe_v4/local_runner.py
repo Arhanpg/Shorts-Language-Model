@@ -34,6 +34,7 @@ from shorts_intelligence.discovery.models import DiscoveredCandidate
 from shorts_intelligence.fe_v4.ledger import StageLedger
 from shorts_intelligence.fe_v4.parallel import iter_parallel_results
 from shorts_intelligence.fe_v4.pipeline import extract_v4
+from shorts_intelligence.fe_v4.training_export import build_training_views
 
 features_app = typer.Typer(
     name="features",
@@ -364,14 +365,44 @@ class GitHubFeaturePublisher:
                 "and pass it using --github-token."
             )
         if response.status_code == 404:
+            # GitHub intentionally returns 404 for private repositories that the
+            # credential cannot see. Resolve /user separately so the user can tell
+            # an owner/account mismatch from a token repository-selection problem.
+            identity = self._request("GET", f"{self.api}/user")
+            if identity.status_code == 200:
+                try:
+                    login = str(identity.json().get("login") or "").strip()
+                except (ValueError, AttributeError):
+                    login = ""
+                expected_owner = self.repository.split("/", 1)[0]
+                if login and login.casefold() != expected_owner.casefold():
+                    raise RuntimeError(
+                        f"GitHub authenticated this token as @{login}, but the destination "
+                        f"repository owner is @{expected_owner}. Create/use a token owned by "
+                        f"the account that can access {self.repository}, or correct "
+                        " --destination-repo. The token itself was accepted; no videos were downloaded."
+                    )
+                if login:
+                    raise RuntimeError(
+                        f"GitHub authenticated this token as @{login}, but it cannot see "
+                        f"{self.repository}. This is not a token-format problem. Confirm the "
+                        "repository exists at the exact owner/name, then edit the fine-grained "
+                        "token and set Repository access to 'Only select repositories' with "
+                        f"{self.repository.split('/', 1)[1]} selected (or use a classic PAT "
+                        "with the repo scope). Ensure the token is active/not pending approval "
+                        "and that organization SSO/approval is complete. Contents: Read and write "
+                        "is needed for publishing; Metadata: Read is required. No videos were downloaded."
+                    )
+            elif identity.status_code == 401:
+                raise RuntimeError(
+                    "GitHub rejected the token at /user (HTTP 401). The entered token is invalid, "
+                    "expired, revoked, or malformed. No videos were downloaded."
+                )
             raise RuntimeError(
-                f"GitHub returned HTTP 404 for {self.repository}. GitHub deliberately hides "
-                "private repositories from tokens that cannot access them. Verify the exact "
-                "owner/repository name and create a fine-grained token whose Repository access "
-                "includes ShortsLM-Personal-Features and whose repository permissions include "
-                "Contents: Read and write. Metadata: Read is required by GitHub. If the token "
-                "belongs to an organization, check whether organization approval/SSO is required. "
-                "No videos were downloaded."
+                f"GitHub returned HTTP 404 for {self.repository}, and the authenticated account "
+                "could not be confirmed. Verify the exact owner/repository, token account, selected "
+                "repository access, token expiry, organization approval/SSO, and Metadata: Read. "
+                "For a classic PAT, use the repo scope. No videos were downloaded."
             )
         if response.status_code == 403:
             try:
@@ -618,6 +649,23 @@ def build_upload_files(
     if isinstance(safe_artifacts.get("tier_b"), dict):
         safe_artifacts["tier_b"].pop("path", None)
         safe_artifacts["tier_b"]["remote_path"] = remotes["tier_b"]
+    # Task-specific JSONL views are schema-ready, but never auto-authorized for training.
+    training_views = build_training_views(record, output_dir / "training_views")
+    training_remote_names = {
+        "general_lm": f"{base}.training-general-lm.jsonl",
+        "asr": f"{base}.training-asr.jsonl",
+        "vlm": f"{base}.training-vlm.jsonl",
+        "manifest": f"{base}.training-manifest.json",
+    }
+    for view_name, details in training_views.items():
+        local_path = Path(details["path"])
+        if not local_path.is_file():
+            raise FileNotFoundError(f"Training view {view_name} is missing: {local_path}")
+        # Empty JSONL views are represented by row counts in the manifest;
+        # the publisher intentionally rejects zero-byte blobs.
+        if local_path.stat().st_size > 0:
+            files[training_remote_names[view_name]] = local_path
+
     annotation = artifacts.get("vlm_annotation_template", {})
     remote_annotation = f"{base}.vlm-annotation.json"
     annotation_path = Path(annotation.get("path", ""))
