@@ -2185,12 +2185,20 @@ class LocalFeatureRunner:
                 "asr_timeout_seconds": self.asr_timeout_seconds,
                 "asr_device_reason": self.devices.get("asr_device_reason"),
                 "asr_model": self.asr_model,
-                "ocr_cache": "process_wide_ppocrv6_small_detector_ppocrv5_script_recognizers_onnxruntime",
-                "ocr_engine": "onnxruntime",
-                "ocr_cpu_threads": "adaptive-4-to-6",
-                "ocr_inter_op_threads": 1,
-                "ocr_execution_mode": "sequential",
-                "ocr_graph_optimization": "ORT_ENABLE_ALL",
+                "ocr_cache": "process_wide_ppocrv6_small_detector_ppocrv5_script_recognizers",
+                "ocr_engine": (
+                    "paddle-static-gpu"
+                    if self.devices["ocr_prefer_gpu"] else "onnxruntime-cpu"
+                ),
+                "ocr_device": self.devices["ocr_device"],
+                "ocr_cpu_threads": "adaptive-4-to-6" if not self.devices["ocr_prefer_gpu"] else None,
+                "ocr_inter_op_threads": 1 if not self.devices["ocr_prefer_gpu"] else None,
+                "ocr_execution_mode": (
+                    "sequential" if not self.devices["ocr_prefer_gpu"] else "paddle-static"
+                ),
+                "ocr_graph_optimization": (
+                    "ORT_ENABLE_ALL" if not self.devices["ocr_prefer_gpu"] else None
+                ),
                 "ocr_frame_limit": self.ocr_max_frames,
                 "visual_sampling_fps": 2.0,
                 "visual_sampling_max_frames": 180,
