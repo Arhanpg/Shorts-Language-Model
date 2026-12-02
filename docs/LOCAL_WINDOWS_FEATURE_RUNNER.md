@@ -116,7 +116,7 @@ The CLI accepts a token in either of these ways:
 1. `--github-token "YOUR_TOKEN"` — direct command-line value, as requested. **PowerShell may save this exact command (including the token) in command history, and process arguments may be visible to local processes.** Use a trusted personal computer and clear your PowerShell history afterward.
 2. `--github-token-prompt` — recommended safer alternative. The CLI prompts for the token with input hidden, so it is not placed in the command or PowerShell history.
 
-A token passed through `--github-token` takes precedence over an old `GH_TOKEN` environment value. The token is not printed by the program or written into any artifact.
+A token passed through `--github-token` takes precedence over an old `GH_TOKEN` environment value. With `--github-token-prompt`, the runner always asks for a fresh hidden value and deliberately ignores `GH_TOKEN`; this avoids accidentally reusing a stale or under-scoped environment token. The two options cannot be used together. The token is not printed by the program or written into any artifact.
 
 Before downloading any videos, verify access:
 

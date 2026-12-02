@@ -174,3 +174,43 @@ def test_sqlite_ledger_reuses_only_successful_existing_artifact(tmp_path):
     ledger.finish(key, "complete", str(artifact))
     assert ledger.reusable("a" * 64, "test", "1", {"x": 1}) == str(artifact)
     assert ledger.reusable("a" * 64, "test", "1", {"x": 2}) is None
+
+
+def test_github_token_prompt_ignores_stale_environment(monkeypatch):
+    from shorts_intelligence.fe_v4 import local_runner
+
+    monkeypatch.setenv("GH_TOKEN", "stale-environment-token")
+    monkeypatch.setattr(
+        local_runner.getpass,
+        "getpass",
+        lambda _prompt: "  freshly-entered-token  ",
+    )
+
+    token = local_runner._resolve_github_token(None, "GH_TOKEN", prompt=True)
+
+    assert token == "freshly-entered-token"
+
+
+def test_github_token_cli_value_takes_precedence_over_environment(monkeypatch):
+    from shorts_intelligence.fe_v4.local_runner import _resolve_github_token
+
+    monkeypatch.setenv("GH_TOKEN", "environment-token")
+
+    assert _resolve_github_token("cli-token", "GH_TOKEN") == "cli-token"
+
+
+def test_github_token_environment_is_used_without_prompt(monkeypatch):
+    from shorts_intelligence.fe_v4.local_runner import _resolve_github_token
+
+    monkeypatch.setenv("GH_TOKEN", "  environment-token  ")
+
+    assert _resolve_github_token(None, "GH_TOKEN") == "environment-token"
+
+
+def test_github_token_prompt_rejects_cli_token(monkeypatch):
+    from shorts_intelligence.fe_v4.local_runner import _resolve_github_token
+
+    monkeypatch.setenv("GH_TOKEN", "environment-token")
+
+    with pytest.raises(ValueError, match="either --github-token or --github-token-prompt"):
+        _resolve_github_token("cli-token", "GH_TOKEN", prompt=True)
