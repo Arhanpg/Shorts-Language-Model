@@ -50,6 +50,8 @@ _LANGUAGE_ALIASES: dict[str, str] = {
     "zh-hans": "ch",
     "traditional chinese": "chinese_cht",
     "zh-tw": "chinese_cht",
+    "zh-hant": "chinese_cht",
+    "zh-hk": "chinese_cht",
     "japanese": "japan",
     "ja": "japan",
     "korean": "ko",
