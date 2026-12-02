@@ -700,7 +700,10 @@ def test_recover_interrupted_reprocess_keeps_complete_new_bundle(tmp_path):
     output_dir = platform_dir / "clip-2"
     output_dir.mkdir()
     (output_dir / "clip-2.fe-v4.json").write_text("new-output", encoding="utf-8")
-    (output_dir / "local-run-manifest.json").write_text("{}", encoding="utf-8")
+    (output_dir / "local-run-manifest.json").write_text(
+        json.dumps({"schema_version": "shortslm.local-feature-manifest.v1"}),
+        encoding="utf-8",
+    )
 
     recovered = _recover_local_output_backups(output_root)
 
