@@ -14,6 +14,7 @@ from shorts_intelligence.fe_v4.local_runner import (
     GitHubFeaturePublisher,
     LocalFeatureStore,
     URLItem,
+    _copy_local_artifacts,
     _resolve_github_token,
     build_upload_files,
     build_vlm_annotation_template,
@@ -558,3 +559,32 @@ def test_local_only_cli_exposes_output_and_does_not_require_github_options():
     }
     assert "--local-only" in option_names
     assert "--output-dir" in option_names
+
+
+
+def test_local_artifact_materialization_keeps_training_views_only_in_subdirectory(tmp_path):
+    output_dir = tmp_path / "clip"
+    training_dir = output_dir / "training_views"
+    training_dir.mkdir(parents=True)
+    training = training_dir / "training_asr.jsonl"
+    training.write_text('{"transcript":"machine output"}\n', encoding="utf-8")
+    sfdl = output_dir / "extract.sfdl.json"
+    sfdl.write_text("{}", encoding="utf-8")
+    upload_feature = output_dir / "upload.fe-v4.json"
+    upload_feature.write_text("{}", encoding="utf-8")
+
+    copied = _copy_local_artifacts(
+        {
+            "remote/clip.training-asr.jsonl": training,
+            "remote/clip.sfdl.json": sfdl,
+            "remote/clip.fe-v4.json": upload_feature,
+        },
+        output_dir,
+    )
+
+    assert "training_views/training_asr.jsonl" in copied
+    assert "clip.training-asr.jsonl" not in copied
+    assert not (output_dir / "clip.training-asr.jsonl").exists()
+    assert (output_dir / "clip.sfdl.json").is_file()
+    assert (output_dir / "clip.fe-v4.json").is_file()
+    assert "upload.fe-v4.json" not in copied
