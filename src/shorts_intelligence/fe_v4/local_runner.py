@@ -2469,7 +2469,7 @@ def run_local_features(
     asr_model: str = typer.Option("large-v3-turbo", "--asr-model"),
     device: Literal["auto", "cuda", "cpu"] = typer.Option("auto", "--device"),
     asr_timeout_seconds: int = typer.Option(300, "--asr-timeout-seconds", min=30, max=3600),
-    cpu_threads: int = typer.Option(2, "--cpu-threads", min=1, max=16),
+    cpu_threads: int = typer.Option(6, "--cpu-threads", min=1, max=16, help="CPU threads for Faster-Whisper when CUDA is unavailable (default: 6)."),
     max_duration_seconds: float = typer.Option(180.0, "--max-duration-seconds", min=1.0, max=1800.0),
     max_file_size_mb: int = typer.Option(1000, "--max-file-size-mb", min=1, max=10000),
     ocr_max_frames: int = typer.Option(12, "--ocr-max-frames", min=1, max=48),
