@@ -1,4 +1,4 @@
-# Local-only laptop mode (v4.2.0)
+# Local-only laptop mode (v4.2.1)
 
 The runner now supports a local-only mode. It downloads and analyzes permitted YouTube Shorts/Instagram Reels on the Windows computer, does not resolve or validate a GitHub token, never contacts the GitHub API, and never publishes artifacts. Video-platform access is still required to acquire media.
 
@@ -8,12 +8,14 @@ Default durable output root:
 
 Each processed item is stored under `<output-root>\<youtube|instagram>\<media-id>\`. The folder contains the sanitized feature JSON, SFDL JSON, optional Tier-A Parquet, VLM annotation template, task-specific training JSONL views, training manifest, and `local-run-manifest.json`. Extractor stage-cache files are retained with the per-video output.
 
-Local progress and stage checkpoints live under `<output-root>\.shortslm\`; temporary downloads and scratch files live under `<output-root>\.work\`. A URL is marked completed only after its durable output and manifest are written. Completed feature folders are never deleted by local-mode cleanup. Re-running with the same output root skips completed platform/media IDs and advances to the next uncompleted URLs. Temporary downloaded MP4s are deleted after successful extraction; source URL lists are never modified.
+Permanent deduplication state lives in the ShortsLM checkout at `<ShortsLM repo>\\.shortslm\\local_features.sqlite3`, not on the feature-output drive. The first run after this update migrates the previous `<output-root>\\.shortslm\\local_features_v4_1_4.sqlite3` database when it exists. Per-stage feature cache and run/failure reports also follow the project-local state root.
+
+Temporary downloads and scratch files remain under `<output-root>\\.work\\`; final per-video features remain under the output root. The project-level SQLite database is the source of truth for completed platform/media IDs and survives deletion/replacement of the original URL text files and deletion of per-video feature folders. Do not delete `<ShortsLM repo>\\.shortslm\\local_features.sqlite3` during routine cleanup.
 
 Start with the interrupted 25-video batch:
 
 ```powershell
-shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only --reprocess-completed --retry-failed
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only
 ```
 
 After inspecting the 25-video outputs, run the next 1,000 with the same command and `--limit 1000`, but **omit** `--reprocess-completed` and `--retry-failed` for normal resume behavior. Completed videos are skipped, temporarily deferred YouTube URLs are selected automatically by the next run, and permanent failures require `--retry-failed`.
@@ -32,7 +34,7 @@ Use `--output-dir "F:\\somewhere\\else"` to override the default output root. Ch
 
 ---
 
-# Local Windows ShortsLM Feature Extraction (v4.2.0)
+# Local Windows ShortsLM Feature Extraction (v4.2.1)
 
 This is the native Windows CLI runner for the discovered YouTube Shorts and Instagram Reels URL lists. It does not use Google Colab.
 
