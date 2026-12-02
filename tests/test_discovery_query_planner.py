@@ -148,3 +148,72 @@ def test_query_selection_explores_and_exploits_when_pool_is_large():
     assert len(selected) == 10
     assert productive in selected
     assert len([item for item in selected if item in never_used]) >= 7
+
+
+def test_youtube_query_pool_covers_all_22_scheduled_indian_languages():
+    queries = build_youtube_query_pool()
+    languages = {item.language for item in queries}
+    scheduled_indian_languages = {
+        "as", "bn", "brx", "doi", "gu", "hi", "kn", "ks", "kok", "mai", "mni",
+        "ml", "mr", "ne", "or", "pa", "sa", "sat", "sd", "ta", "te", "ur",
+    }
+    assert scheduled_indian_languages <= languages
+    assert {("en", "IN"), ("en", "US"), ("en", "GB")} <= {
+        (item.language, item.region) for item in queries
+    }
+
+
+def test_instagram_query_pool_covers_all_scheduled_indian_languages():
+    queries = build_instagram_query_pool()
+    languages = {item.language for item in queries}
+    assert {
+        "as", "bn", "brx", "doi", "gu", "hi", "kn", "ks", "kok", "mai", "mni",
+        "ml", "mr", "ne", "or", "pa", "sa", "sat", "sd", "ta", "te", "ur",
+    } <= languages
+    assert {"en", "es", "pt", "id"} <= languages
+
+
+def test_query_selection_balances_languages_not_number_of_available_queries():
+    # English deliberately has many more query variants than every other
+    # language. The first bounded batch must still allocate one slot per
+    # language rather than reflecting the raw size of each locale dictionary.
+    queries = [
+        SearchQuery("youtube", f"english-{index}", "en", "IN", "topic")
+        for index in range(40)
+    ]
+    queries.extend(
+        SearchQuery("youtube", f"{language}-one", language, "IN", "topic")
+        for language in ("hi", "ta", "te", "kn", "mr", "pt")
+    )
+    selected = select_due_queries(
+        queries, {}, limit=7, cooldown_days=7, rng=random.Random(17)
+    )
+    assert len(selected) == 7
+    assert {item.language for item in selected} == {
+        "en", "hi", "ta", "te", "kn", "mr", "pt"
+    }
+
+
+def test_language_selection_rotates_to_least_recently_served_strata():
+    now = datetime(2026, 12, 2, tzinfo=UTC)
+    queries = [
+        SearchQuery("youtube", f"{language}-topic", language, "IN", "topic")
+        for language in ("en", "hi", "ta", "te", "kn", "mr")
+    ]
+    first = select_due_queries(
+        queries, {}, limit=3, cooldown_days=7, rng=random.Random(3), now=now
+    )
+    history = {item.key: now.isoformat() for item in first}
+    second = select_due_queries(
+        queries, history, limit=3, cooldown_days=7, rng=random.Random(3), now=now
+    )
+    assert len(first) == len(second) == 3
+    assert {item.language for item in first}.isdisjoint(
+        {item.language for item in second}
+    )
+
+
+def test_custom_youtube_queries_are_not_mislabeled_as_english():
+    queries = build_youtube_query_pool(["தமிழ் நகைச்சுவை", "తెలుగు కామెడీ"])
+    assert len(queries) == 2
+    assert {item.language for item in queries} == {"und"}
