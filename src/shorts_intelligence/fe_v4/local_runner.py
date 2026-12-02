@@ -1362,7 +1362,8 @@ class LocalFeatureRunner:
                             target_path = output_dir / Path(remote_name).name
                             if source_path.resolve() != target_path.resolve():
                                 shutil.copy2(source_path, target_path)
-                            local_files.append(target_path.name)
+                            if target_path.name != "upload.fe-v4.json":
+                                local_files.append(target_path.name)
                         # Keep the sanitized, portable feature JSON as the canonical
                         # feature record while preserving raw extractor artifacts too.
                         feature_name = f"{item.media_id}{_FEATURE_SUFFIX}"
@@ -1887,7 +1888,10 @@ def run_local_features(
 
 @features_app.command("status")
 def local_feature_status(
-    state_db: Path = typer.Option(Path(".shortslm/local_features_v4_1_4.sqlite3"), "--state-db"),
+    state_db: Path = typer.Option(
+        Path(r"F:\Personal features\ShortsLM-Personal-Features\personal_pilot\Local features\.shortslm\local_features_v4_1_4.sqlite3"),
+        "--state-db",
+    ),
 ) -> None:
     """Show local completion and pending-upload counts."""
     store = LocalFeatureStore(state_db)
