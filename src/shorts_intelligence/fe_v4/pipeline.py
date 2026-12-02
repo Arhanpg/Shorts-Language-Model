@@ -275,7 +275,10 @@ def extract_v4(
         config: dict,
         function: Callable[[], dict[str, Any]],
     ) -> dict[str, Any]:
-        stage_revision = "4.1.4" if name in {"visual_probe", "asr"} else "4.1.3"
+        stage_revision = {
+            "visual_probe": "4.1.5",
+            "asr": "4.1.4",
+        }.get(name, "4.1.3")
         key, _ = ledger.key(digest, name, stage_revision, config)
         cached = ledger.reusable(digest, name, stage_revision, config)
         if cached:
@@ -329,9 +332,10 @@ def extract_v4(
 
     visual_config = {
         "sample_fps": 2.0,
-        "max_frames": 96,
+        "max_frames": 180,
         "motion_method": "farneback-96x54",
-        "revision": "4.1.4",
+        "coverage_policy": "adaptive-full-duration",
+        "revision": "4.1.5",
     }
     audio_config = {
         "audio_analysis": enable_audio_analysis,
@@ -375,7 +379,7 @@ def extract_v4(
                 "visual_probe",
                 visual_config,
                 lambda: probe_visual(
-                    path, meta["duration_s"], sample_fps=2.0, max_frames=96
+                    path, meta["duration_s"], sample_fps=2.0, max_frames=180
                 ),
             )
             audio_future = stage_pool.submit(
@@ -611,6 +615,12 @@ def extract_v4(
             "ratio",
             note="Image edge density is not text area or OCR.",
         ),
+        "visual_sampling_fps_effective": FeatureValue(
+            visual.get("sample_fps_effective"),
+            None,
+            "frames/second",
+            note="Actual temporal sampling rate after adapting to clip duration and the frame-count budget.",
+        ),
         "motion_mean_proxy": FeatureValue(
             visual.get("motion_mean"),
             None,
@@ -751,7 +761,7 @@ def extract_v4(
         *timestamp_warnings,
     ]
     record = ClipFeaturesV4(
-        "4.1.4",
+        "4.1.5",
         {
             **meta,
             "platform": platform,
@@ -760,7 +770,7 @@ def extract_v4(
         },
         {
             "pipeline": "ShortsLM-FE",
-            "version": "4.1.4",
+            "version": "4.1.5",
             "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
             "stage_keys": stage_keys,
         },
@@ -785,7 +795,7 @@ def extract_v4(
             "value": float(frame["edge_density_proxy"]),
             "confidence": None,
             "extractor_id": "opencv-visual-proxies",
-            "extractor_revision": "4.1.4",
+            "extractor_revision": "4.1.5",
         })
     for point in audio_features.get("rms_curve", []):
         point_time = float(point["timestamp_seconds"])
