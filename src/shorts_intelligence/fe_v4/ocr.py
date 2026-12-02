@@ -15,7 +15,8 @@ from shorts_intelligence.telemetry.ocr import _normalized_box_union_area, run_oc
 # Normalize spoken-language metadata to a stable language/script hint. The
 # inference runtime intentionally uses one shared PP-OCRv6 small multilingual
 # detector/recognizer profile instead of loading a server model per language.
-# Do not map Kannada (kn) to "ka": that PaddleOCR code is Georgian.
+# Do not map Kannada (kn) to "ka": that PaddleOCR code is Georgian. These are
+# metadata hints, not a promise that on-screen text uses the spoken language.
 _LANGUAGE_HINTS: dict[str, str] = {
     "en": "en", "english": "en",
     "pt": "pt", "portuguese": "pt",
@@ -26,8 +27,8 @@ _LANGUAGE_HINTS: dict[str, str] = {
     "te": "te", "telugu": "te",
     "ur": "arabic", "urdu": "arabic",
     "sd": "arabic", "sindhi": "arabic",
-    # PP-OCRv5's Devanagari recognizer is shared by the documented language
-    # family below. It is an OCR model route, not a language reclassification.
+    # Map the known Devanagari languages to one common metadata/script hint;
+    # this does not select a separate recognizer or reclassify the spoken language.
     "hi": "hi", "hindi": "hi",
     "mr": "hi", "marathi": "hi",
     "sa": "hi", "sanskrit": "hi",
