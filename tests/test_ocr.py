@@ -63,7 +63,7 @@ def test_paddleocr_v3_uses_ppocrv6_small_and_onnxruntime_for_cpu(monkeypatch):
     assert engine_config["intra_op_num_threads"] in range(4, 7)
     assert engine_config["inter_op_num_threads"] == 1
     assert engine_config["execution_mode"] == "sequential"
-    assert engine_config["graph_optimization_level"] == "ORT_ENABLE_ALL"
+    assert engine_config["graph_optimization_level"] == 99
     assert engine_name == "paddleocr-3-pp-ocrv6-small-cpu-onnxruntime"
     assert len(spans) == 1
     assert spans[0].text == "sample text"
