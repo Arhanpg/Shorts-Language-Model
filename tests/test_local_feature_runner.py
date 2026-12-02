@@ -14,8 +14,11 @@ from shorts_intelligence.fe_v4.local_runner import (
     GitHubFeaturePublisher,
     LocalFeatureStore,
     URLItem,
+    _backup_local_output,
     _copy_local_artifacts,
+    _discard_local_backup,
     _resolve_github_token,
+    _restore_local_output,
     _should_process_item,
     build_upload_files,
     build_vlm_annotation_template,
@@ -627,3 +630,40 @@ def test_local_artifact_materialization_keeps_training_views_only_in_subdirector
     assert (output_dir / "clip.sfdl.json").is_file()
     assert (output_dir / "clip.fe-v4.json").is_file()
     assert "upload.fe-v4.json" not in copied
+
+
+
+def test_reprocess_backup_restores_previous_bundle_after_failure(tmp_path):
+    output_dir = tmp_path / "instagram" / "clip-1"
+    output_dir.mkdir(parents=True)
+    (output_dir / "clip-1.fe-v4.json").write_text("old-good-output", encoding="utf-8")
+
+    backup_dir = _backup_local_output(output_dir)
+
+    assert backup_dir is not None
+    assert not output_dir.exists()
+    assert (backup_dir / "clip-1.fe-v4.json").read_text(encoding="utf-8") == "old-good-output"
+
+    output_dir.mkdir(parents=True)
+    (output_dir / "partial.json").write_text("partial-new-output", encoding="utf-8")
+    _restore_local_output(output_dir, backup_dir)
+
+    assert (output_dir / "clip-1.fe-v4.json").read_text(encoding="utf-8") == "old-good-output"
+    assert not (output_dir / "partial.json").exists()
+    assert not backup_dir.exists()
+
+
+def test_reprocess_backup_is_discarded_only_after_success(tmp_path):
+    output_dir = tmp_path / "youtube" / "clip-2"
+    output_dir.mkdir(parents=True)
+    (output_dir / "clip-2.fe-v4.json").write_text("old-output", encoding="utf-8")
+
+    backup_dir = _backup_local_output(output_dir)
+    assert backup_dir is not None
+
+    output_dir.mkdir(parents=True)
+    (output_dir / "clip-2.fe-v4.json").write_text("new-output", encoding="utf-8")
+    _discard_local_backup(backup_dir)
+
+    assert (output_dir / "clip-2.fe-v4.json").read_text(encoding="utf-8") == "new-output"
+    assert not backup_dir.exists()
