@@ -661,7 +661,10 @@ def build_upload_files(
         local_path = Path(details["path"])
         if not local_path.is_file():
             raise FileNotFoundError(f"Training view {view_name} is missing: {local_path}")
-        files[training_remote_names[view_name]] = local_path
+        # Empty JSONL views are represented by row counts in the manifest;
+        # the publisher intentionally rejects zero-byte blobs.
+        if local_path.stat().st_size > 0:
+            files[training_remote_names[view_name]] = local_path
 
     annotation = artifacts.get("vlm_annotation_template", {})
     remote_annotation = f"{base}.vlm-annotation.json"
