@@ -1447,8 +1447,21 @@ class LocalFeatureRunner:
         return report
 
 
-def _resolve_github_token(cli_token: str | None, token_env: str) -> str:
-    """Prefer an explicit CLI token over the configured environment variable."""
+def _resolve_github_token(
+    cli_token: str | None,
+    token_env: str,
+    *,
+    prompt: bool = False,
+) -> str:
+    """Resolve a token without consulting stale environment values in prompt mode.
+
+    Explicit prompt mode always asks for fresh input. Otherwise, an explicit CLI
+    token wins over the configured environment variable.
+    """
+    if prompt:
+        if cli_token is not None:
+            raise ValueError("Use either --github-token or --github-token-prompt, not both.")
+        return getpass.getpass("GitHub fine-grained token (input hidden): ").strip()
     selected = cli_token if cli_token is not None else os.environ.get(token_env, "")
     return (selected or "").strip()
 
@@ -1474,12 +1487,13 @@ def check_feature_destination(
     ),
 ) -> None:
     """Verify token access to the private feature repository without downloading media."""
-    token = _resolve_github_token(github_token, token_env)
-    if github_token_prompt:
-        if github_token is not None:
-            console.print("[red]Use either --github-token or --github-token-prompt, not both.[/red]")
-            raise typer.Exit(code=2)
-        token = getpass.getpass("GitHub fine-grained token (input hidden): ").strip()
+    try:
+        token = _resolve_github_token(
+            github_token, token_env, prompt=github_token_prompt
+        )
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=2) from exc
     if not token:
         console.print(
             f"[red]No GitHub token supplied.[/red] Pass --github-token, use "
@@ -1543,12 +1557,13 @@ def run_local_features(
     dry_run: bool = typer.Option(False, "--dry-run"),
 ) -> None:
     """Process the next N unique URLs, publish each clip, then clean local media/features."""
-    token = _resolve_github_token(github_token, token_env)
-    if github_token_prompt:
-        if github_token is not None:
-            console.print("[red]Use either --github-token or --github-token-prompt, not both.[/red]")
-            raise typer.Exit(code=2)
-        token = getpass.getpass("GitHub fine-grained token (input hidden): ").strip()
+    try:
+        token = _resolve_github_token(
+            github_token, token_env, prompt=github_token_prompt
+        )
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=2) from exc
     if not dry_run and not token:
         console.print(
             f"[red]Missing GitHub token.[/red] Pass --github-token, use "
