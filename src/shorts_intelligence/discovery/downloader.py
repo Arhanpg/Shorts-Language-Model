@@ -23,6 +23,18 @@ class DownloadError(RuntimeError):
 # Keep YouTube extractor sessions serialized across download-worker threads. Other
 # platform downloads remain concurrent; yt-dlp also applies bounded request pacing.
 _YOUTUBE_DOWNLOAD_LOCK = threading.Lock()
+_YOUTUBE_ACCESS_BLOCKED = threading.Event()
+
+
+def _is_youtube_guest_block(error: BaseException) -> bool:
+    message = str(error).casefold()
+    return any(
+        marker in message
+        for marker in (
+            "429", "too many requests", "rate limit",
+            "sign in to confirm", "not a bot", "bot check",
+        )
+    )
 
 
 def _is_access_or_transport_failure(error: BaseException) -> bool:
@@ -186,32 +198,36 @@ def _download_with_ytdlp(candidate: DiscoveredCandidate, output_dir: Path) -> Pa
             else nullcontext()
         )
         with download_guard:
-            with YoutubeDL(options) as ydl:
-                info = ydl.extract_info(str(candidate.canonical_url), download=True)
-                if not isinstance(info, dict):
-                    raise DownloadError("yt-dlp returned no video information.")
-                _capture_youtube_metadata(candidate, info)
-                requested = info.get("requested_downloads") or []
-                candidate_paths = [
-                    Path(item["filepath"]) for item in requested
-                    if isinstance(item, dict) and item.get("filepath")
-                ]
-                candidate_paths += [
-                    Path(ydl.prepare_filename(info)),
-                    output_dir / f"{candidate.source_id}.mp4",
-                ]
+            if candidate.platform == "youtube" and _YOUTUBE_ACCESS_BLOCKED.is_set():
+                raise DownloadError(
+                    "YouTube downloads are paused for this run after an earlier 429 "
+                    "or bot-verification response. Instagram downloads can continue. "
+                    "Start a new run after a cooldown to retry YouTube URLs."
+                )
+            try:
+                with YoutubeDL(options) as ydl:
+                    info = ydl.extract_info(str(candidate.canonical_url), download=True)
+                    if not isinstance(info, dict):
+                        raise DownloadError("yt-dlp returned no video information.")
+                    _capture_youtube_metadata(candidate, info)
+                    requested = info.get("requested_downloads") or []
+                    candidate_paths = [
+                        Path(item["filepath"]) for item in requested
+                        if isinstance(item, dict) and item.get("filepath")
+                    ]
+                    candidate_paths += [
+                        Path(ydl.prepare_filename(info)),
+                        output_dir / f"{candidate.source_id}.mp4",
+                    ]
+            except Exception as exc:
+                if candidate.platform == "youtube" and _is_youtube_guest_block(exc):
+                    _YOUTUBE_ACCESS_BLOCKED.set()
+                raise
     except DownloadError:
         raise
     except Exception as exc:
         detail = str(exc)
-        folded = detail.casefold()
-        if candidate.platform == "youtube" and any(
-            marker in folded
-            for marker in (
-                "429", "too many requests", "rate limit",
-                "sign in to confirm", "not a bot", "bot check",
-            )
-        ):
+        if candidate.platform == "youtube" and _is_youtube_guest_block(exc):
             raise DownloadError(
                 "YouTube refused this anonymous request (rate limit or bot verification). "
                 "The runner stopped this URL instead of repeatedly retrying it. "
