@@ -34,6 +34,7 @@ from shorts_intelligence.discovery.models import DiscoveredCandidate
 from shorts_intelligence.fe_v4.ledger import StageLedger
 from shorts_intelligence.fe_v4.parallel import iter_parallel_results
 from shorts_intelligence.fe_v4.pipeline import extract_v4
+from shorts_intelligence.fe_v4.training_export import build_training_views
 
 features_app = typer.Typer(
     name="features",
@@ -648,6 +649,20 @@ def build_upload_files(
     if isinstance(safe_artifacts.get("tier_b"), dict):
         safe_artifacts["tier_b"].pop("path", None)
         safe_artifacts["tier_b"]["remote_path"] = remotes["tier_b"]
+    # Task-specific JSONL views are schema-ready, but never auto-authorized for training.
+    training_views = build_training_views(record, output_dir / "training_views")
+    training_remote_names = {
+        "general_lm": f"{base}.training-general-lm.jsonl",
+        "asr": f"{base}.training-asr.jsonl",
+        "vlm": f"{base}.training-vlm.jsonl",
+        "manifest": f"{base}.training-manifest.json",
+    }
+    for view_name, details in training_views.items():
+        local_path = Path(details["path"])
+        if not local_path.is_file():
+            raise FileNotFoundError(f"Training view {view_name} is missing: {local_path}")
+        files[training_remote_names[view_name]] = local_path
+
     annotation = artifacts.get("vlm_annotation_template", {})
     remote_annotation = f"{base}.vlm-annotation.json"
     annotation_path = Path(annotation.get("path", ""))
