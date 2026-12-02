@@ -18,6 +18,7 @@ from shorts_intelligence.fe_v4.local_runner import (
     _copy_local_artifacts,
     _discard_local_backup,
     _resolve_github_token,
+    _recover_local_output_backups,
     _restore_local_output,
     _should_process_item,
     build_upload_files,
@@ -665,5 +666,44 @@ def test_reprocess_backup_is_discarded_only_after_success(tmp_path):
     (output_dir / "clip-2.fe-v4.json").write_text("new-output", encoding="utf-8")
     _discard_local_backup(backup_dir)
 
+    assert (output_dir / "clip-2.fe-v4.json").read_text(encoding="utf-8") == "new-output"
+    assert not backup_dir.exists()
+
+
+
+def test_recover_interrupted_reprocess_restores_previous_output(tmp_path):
+    output_root = tmp_path / "features"
+    platform_dir = output_root / "instagram"
+    platform_dir.mkdir(parents=True)
+    backup_dir = platform_dir / ".clip-1.reprocess-backup"
+    backup_dir.mkdir()
+    (backup_dir / "clip-1.fe-v4.json").write_text("previous-good-output", encoding="utf-8")
+    partial_output = platform_dir / "clip-1"
+    partial_output.mkdir()
+    (partial_output / "partial.json").write_text("interrupted-output", encoding="utf-8")
+
+    recovered = _recover_local_output_backups(output_root)
+
+    assert recovered == 1
+    assert (partial_output / "clip-1.fe-v4.json").read_text(encoding="utf-8") == "previous-good-output"
+    assert not (partial_output / "partial.json").exists()
+    assert not backup_dir.exists()
+
+
+def test_recover_interrupted_reprocess_keeps_complete_new_bundle(tmp_path):
+    output_root = tmp_path / "features"
+    platform_dir = output_root / "youtube"
+    platform_dir.mkdir(parents=True)
+    backup_dir = platform_dir / ".clip-2.reprocess-backup"
+    backup_dir.mkdir()
+    (backup_dir / "clip-2.fe-v4.json").write_text("previous-output", encoding="utf-8")
+    output_dir = platform_dir / "clip-2"
+    output_dir.mkdir()
+    (output_dir / "clip-2.fe-v4.json").write_text("new-output", encoding="utf-8")
+    (output_dir / "local-run-manifest.json").write_text("{}", encoding="utf-8")
+
+    recovered = _recover_local_output_backups(output_root)
+
+    assert recovered == 0
     assert (output_dir / "clip-2.fe-v4.json").read_text(encoding="utf-8") == "new-output"
     assert not backup_dir.exists()
