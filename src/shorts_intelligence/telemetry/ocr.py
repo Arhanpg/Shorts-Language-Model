@@ -19,53 +19,88 @@ class OCRError(RuntimeError):
     """Raised when an OCR engine fails to initialize or execute."""
 
 
-# PaddleOCR pipelines are expensive to construct. Keep a small cache per worker
-# thread: this avoids reloading weights on every clip without sharing one mutable
-# predictor across concurrent inference threads.
-_ENGINE_LOCAL = threading.local()
-_MAX_CACHED_ENGINES_PER_THREAD = 3
+# PaddleOCR pipelines are expensive to construct. Cache them at process scope so
+# clips handled by different feature-worker threads share one loaded model.
+# Prediction calls are serialized because PaddleOCR predictors are not guaranteed
+# to be thread-safe; decoding, sampling, ASR and audio work remain concurrent.
+_ENGINE_CACHE: OrderedDict[tuple[Any, ...], tuple[Any, str]] = OrderedDict()
+_ENGINE_CACHE_LOCK = threading.RLock()
+_ENGINE_INFERENCE_LOCK = threading.RLock()
+_MAX_CACHED_ENGINES = 8
 
 
 def _cached_paddle_engine(
     factory: Any,
     options: dict[str, Any],
 ) -> tuple[Any, str, bool]:
-    cache_value = getattr(_ENGINE_LOCAL, "engines", None)
-    cache: OrderedDict[tuple[Any, ...], tuple[Any, str]] = (
-        cache_value
-        if isinstance(cache_value, OrderedDict)
-        else OrderedDict(cache_value or {})
-    )
-    _ENGINE_LOCAL.engines = cache
     key = tuple(sorted(options.items()))
-    if key in cache:
-        cache.move_to_end(key)
-        engine, version = cache[key]
-        return engine, version, True
+    with _ENGINE_CACHE_LOCK:
+        cached = _ENGINE_CACHE.get(key)
+        if cached is not None:
+            _ENGINE_CACHE.move_to_end(key)
+            engine, version = cached
+            return engine, version, True
 
-    try:
-        engine = factory(**options)
-        version = "paddleocr-3"
-    except TypeError:
-        # Compatibility path for legacy PaddleOCR 2.x constructor signatures.
-        engine = factory(
-            use_angle_cls=True,
-            lang=options.get("lang") or "en",
-            show_log=False,
-            use_gpu=options.get("device") == "gpu:0",
-        )
-        version = "paddleocr-2"
+        try:
+            engine = factory(**options)
+            version = "paddleocr-3"
+        except TypeError:
+            # Compatibility path for legacy PaddleOCR 2.x constructor signatures.
+            engine = factory(
+                use_angle_cls=True,
+                lang=options.get("lang") or "en",
+                show_log=False,
+                use_gpu=options.get("device") == "gpu:0",
+            )
+            version = "paddleocr-2"
 
-    cache[key] = (engine, version)
-    while len(cache) > _MAX_CACHED_ENGINES_PER_THREAD:
-        _old_key, (old_engine, _old_version) = cache.popitem(last=False)
-        close = getattr(old_engine, "close", None)
-        if callable(close):
+        _ENGINE_CACHE[key] = (engine, version)
+        while len(_ENGINE_CACHE) > _MAX_CACHED_ENGINES:
+            _old_key, (old_engine, _old_version) = _ENGINE_CACHE.popitem(last=False)
+            close = getattr(old_engine, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    logger.debug(
+                        "Ignoring error while closing an evicted OCR engine.",
+                        exc_info=True,
+                    )
+        return engine, version, False
+
+
+def _paddle_predict_batch(engine: Any, images: list[np.ndarray]) -> list[Any]:
+    """Run a bounded batch with serialized access to the cached predictor."""
+    if not images:
+        return []
+    batch_size = min(4, len(images))
+    with _ENGINE_INFERENCE_LOCK:
+        try:
+            results = list(engine.predict(images, batch_size=batch_size))
+            if len(results) != len(images):
+                raise OCRError(
+                    f"PaddleOCR batch returned {len(results)} results for {len(images)} frames."
+                )
+            return results
+        except TypeError:
             try:
-                close()
+                results = list(engine.predict(images))
+                if len(results) != len(images):
+                    raise OCRError("PaddleOCR returned an unexpected batch result count.")
+                return results
             except Exception:
-                logger.debug("Ignoring error while closing an evicted OCR engine.", exc_info=True)
-    return engine, version, False
+                return [engine.predict(image) for image in images]
+        except Exception as batch_error:
+            logger.warning(
+                "PaddleOCR batch inference failed; retrying frames individually: %s",
+                batch_error,
+            )
+            return [engine.predict(image) for image in images]
+
+
+def _paddle_predict_legacy(engine: Any, image: np.ndarray) -> Any:
+    with _ENGINE_INFERENCE_LOCK:
+        return engine.ocr(image, cls=True) or []
 
 
 def _result_payload(result: Any) -> dict[str, Any]:
@@ -368,28 +403,7 @@ def run_ocr(
     spans = []
     if version == "paddleocr-3":
         images = [image for _evidence, image in chosen]
-        batch_size = min(4, len(images))
-        try:
-            results = list(engine.predict(images, batch_size=batch_size))
-            if len(results) != len(chosen):
-                raise OCRError(
-                    f"PaddleOCR batch returned {len(results)} results for {len(chosen)} frames."
-                )
-        except TypeError:
-            # Older 3.x point releases may not expose batch_size as a keyword.
-            try:
-                results = list(engine.predict(images))
-                if len(results) != len(chosen):
-                    raise OCRError("PaddleOCR returned an unexpected batch result count.")
-            except Exception:
-                results = [engine.predict(image) for image in images]
-        except Exception as batch_error:
-            logger.warning(
-                "PaddleOCR batch inference failed; retrying frames individually: %s",
-                batch_error,
-            )
-            results = [engine.predict(image) for image in images]
-
+        results = _paddle_predict_batch(engine, images)
         for (evidence, _image), result in zip(chosen, results, strict=False):
             payload = _result_payload(result)
             texts = payload.get("rec_texts", [])
@@ -409,7 +423,7 @@ def run_ocr(
                 ))
     else:
         for evidence, image in chosen:
-            results = engine.ocr(image, cls=True) or []
+            results = _paddle_predict_legacy(engine, image)
             for line in (results[0] if results else []):
                 box, content = line
                 text, confidence = content
