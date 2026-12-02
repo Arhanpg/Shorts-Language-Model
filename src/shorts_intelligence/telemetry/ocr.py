@@ -1,9 +1,11 @@
-"""OCR adapter that reuses VidTrace's maintained PaddleOCR wrapper when present."""
+"""Cached, batched PaddleOCR adapter for ShortsLM frame evidence."""
 
 from __future__ import annotations
 
 import logging
+import os
 import threading
+import time
 from collections import OrderedDict
 from difflib import SequenceMatcher
 from typing import Any
@@ -25,14 +27,35 @@ class OCRError(RuntimeError):
 _ENGINE_CACHE: OrderedDict[tuple[Any, ...], tuple[Any, str]] = OrderedDict()
 _ENGINE_CACHE_LOCK = threading.RLock()
 _ENGINE_INFERENCE_LOCK = threading.RLock()
-_MAX_CACHED_ENGINES = 4
+_MAX_CACHED_ENGINES = 2
+_OCR_DETECTION_MODEL = "PP-OCRv6_small_det"
+_OCR_RECOGNITION_MODEL = "PP-OCRv6_small_rec"
+_OCR_CPU_THREADS = max(4, min(6, (os.cpu_count() or 8) // 2))
+_OCR_RECOGNITION_BATCH_SIZE = 8
+
+
+def _freeze_cache_value(value: Any) -> Any:
+    """Convert nested model constructor options into deterministic hashable keys."""
+    if isinstance(value, dict):
+        return tuple(
+            (str(key), _freeze_cache_value(item))
+            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+        )
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_cache_value(item) for item in value)
+    if isinstance(value, set):
+        return tuple(sorted(_freeze_cache_value(item) for item in value))
+    return value
 
 
 def _cached_paddle_engine(
     factory: Any,
     options: dict[str, Any],
 ) -> tuple[Any, str, bool]:
-    key = tuple(sorted(options.items()))
+    key = tuple(
+        (name, _freeze_cache_value(value))
+        for name, value in sorted(options.items())
+    )
     with _ENGINE_CACHE_LOCK:
         cached = _ENGINE_CACHE.get(key)
         if cached is not None:
@@ -393,18 +416,29 @@ def run_ocr(
             "or install your existing VidTrace checkout with its OCR extra."
         ) from exc
 
+    actual_device = "gpu-0" if prefer_gpu and paddle_cuda_available else "cpu"
+    init_started = time.perf_counter()
     try:
+        use_onnxruntime = actual_device == "cpu"
         constructor_options: dict[str, Any] = {
             "use_doc_orientation_classify": False,
             "use_doc_unwarping": False,
             "use_textline_orientation": False,
-            "device": "gpu:0" if prefer_gpu and paddle_cuda_available else "cpu",
-            "enable_mkldnn": False,
+            "device": "gpu:0" if actual_device == "gpu-0" else "cpu",
+            "engine": "onnxruntime" if use_onnxruntime else "paddle_static",
+            "text_detection_model_name": _OCR_DETECTION_MODEL,
+            "text_recognition_model_name": _OCR_RECOGNITION_MODEL,
+            "text_recognition_batch_size": _OCR_RECOGNITION_BATCH_SIZE,
         }
-        if language:
-            constructor_options["lang"] = language
-        if ocr_version:
-            constructor_options["ocr_version"] = ocr_version
+        if use_onnxruntime:
+            constructor_options["engine_config"] = {
+                "device_type": "cpu",
+                "providers": ["CPUExecutionProvider"],
+                "intra_op_num_threads": _OCR_CPU_THREADS,
+                "inter_op_num_threads": 1,
+                "execution_mode": "sequential",
+                "graph_optimization_level": "ORT_ENABLE_ALL",
+            }
         engine, version, cache_hit = _cached_paddle_engine(
             PaddleOCR, constructor_options
         )
@@ -412,9 +446,15 @@ def run_ocr(
         raise OCRError(
             f"PaddleOCR initialization failed: {type(exc).__name__}: {exc}"
         ) from exc
+    init_elapsed_ms = (time.perf_counter() - init_started) * 1000.0
 
-    actual_device = "gpu-0" if prefer_gpu and paddle_cuda_available else "cpu"
+    # One compact profile avoids downloading a separate server detector and a
+    # different recognizer for each ASR language. CPU uses ONNX Runtime; explicitly
+    # requested GPU OCR uses Paddle Static and the same model weights.
+    profile = "pp-ocrv6-small"
+    runtime = "onnxruntime" if actual_device == "cpu" else "paddle-static"
     spans = []
+    inference_started = time.perf_counter()
     if version == "paddleocr-3":
         images = [image for _evidence, image in chosen]
         results = _paddle_predict_batch(engine, images, len(chosen))
@@ -456,7 +496,22 @@ def run_ocr(
                         frame_index=evidence.frame_index,
                     ))
 
-    if cache_hit:
-        logger.debug("Reused cached PaddleOCR model | device=%s | language=%s", actual_device, language)
-    return _enrich_ocr_spans(spans, chosen, confidence_threshold), f"{version}-{actual_device}"
+    inference_elapsed_ms = (time.perf_counter() - inference_started) * 1000.0
+    logger.info(
+        "OCR complete | profile=%s | runtime=%s | device=%s | frames=%d | detections=%d "
+        "| cache_hit=%s | init_ms=%.1f | inference_ms=%.1f | cpu_threads=%d",
+        profile,
+        runtime,
+        actual_device,
+        len(chosen),
+        len(spans),
+        cache_hit,
+        init_elapsed_ms,
+        inference_elapsed_ms,
+        _OCR_CPU_THREADS,
+    )
+    return (
+        _enrich_ocr_spans(spans, chosen, confidence_threshold),
+        f"{version}-{profile}-{actual_device}-{runtime}",
+    )
 

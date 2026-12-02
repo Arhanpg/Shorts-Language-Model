@@ -164,6 +164,13 @@ def _write_metadata(candidate: DiscoveredCandidate, path: Path) -> None:
     temporary.replace(metadata_path)
 
 
+def _configure_ytdlp_js_runtime(options: dict[str, Any]) -> None:
+    """Use the recommended Deno runtime when installed; never force an unknown Node."""
+    deno_runtime = shutil.which("deno")
+    if deno_runtime:
+        options["js_runtimes"] = {"deno": {"path": deno_runtime}}
+
+
 def _download_with_ytdlp(candidate: DiscoveredCandidate, output_dir: Path) -> Path:
     try:
         from yt_dlp import YoutubeDL
@@ -173,7 +180,10 @@ def _download_with_ytdlp(candidate: DiscoveredCandidate, output_dir: Path) -> Pa
     options: dict[str, Any] = {
         "quiet": False,
         "noplaylist": True,
-        "format": "bv*+ba/b",
+        # Short-form analysis does not need 4K source files. A 1080p ceiling
+        # materially reduces transfer and remux time without downscaling the
+        # downloaded source before feature extraction.
+        "format": "bv*[height<=1080]+ba/b[height<=1080]/b",
         "merge_output_format": "mp4",
         "outtmpl": str(output_dir / "%(id)s.%(ext)s"),
         "retries": 2,
@@ -182,18 +192,12 @@ def _download_with_ytdlp(candidate: DiscoveredCandidate, output_dir: Path) -> Pa
         "postprocessors": [{"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}],
     }
     if candidate.platform == "youtube":
-        # yt-dlp documents request/download pacing as the safer response to guest
-        # rate limits. This is deliberately conservative and only affects YouTube.
-        options.update({
-            "sleep_requests": 0.75,
-            "sleep_interval": 5.0,
-            "max_sleep_interval": 10.0,
-        })
-    # Prefer Node when available. Deno remains yt-dlp's default on machines
-    # without Node, while this avoids the observed Deno challenge-runtime error.
-    node_runtime = shutil.which("node")
-    if node_runtime:
-        options["js_runtimes"] = {"node": {"path": node_runtime}}
+        # Keep a small gap between extractor API requests, but do not add the
+        # previous random 5-10 second delay before every media download.
+        options["sleep_requests"] = 0.5
+
+    # Deno is yt-dlp's recommended EJS runtime and is enabled by default.
+    _configure_ytdlp_js_runtime(options)
 
     try:
         download_guard = (

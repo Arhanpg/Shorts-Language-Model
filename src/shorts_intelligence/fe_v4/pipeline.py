@@ -277,7 +277,8 @@ def extract_v4(
     ) -> dict[str, Any]:
         stage_revision = {
             "visual_probe": "4.1.5",
-            "asr": "4.1.4",
+            "asr": "4.1.6",
+            "ocr": "4.2.0",
         }.get(name, "4.1.3")
         key, _ = ledger.key(digest, name, stage_revision, config)
         cached = ledger.reusable(digest, name, stage_revision, config)
@@ -437,9 +438,13 @@ def extract_v4(
         "max_frames": ocr_max_frames,
         "confidence_threshold": ocr_confidence_threshold,
         "prefer_gpu": ocr_prefer_gpu,
-        "provider": "paddleocr-3-batched-cached",
-        "batch_size": 4,
-        "revision": "4.1.3",
+        "provider": "paddleocr-3-process-cache",
+        "model_profile": "PP-OCRv6_small_det+PP-OCRv6_small_rec",
+        "engine": "onnxruntime-cpu",
+        "engine_config": "sequential-cpu-execution",
+        "cpu_threads": "adaptive-4-to-6",
+        "recognition_batch_size": 8,
+        "revision": "4.2.0",
     }
     ocr = run_optional_stage(
         "ocr",
@@ -761,7 +766,7 @@ def extract_v4(
         *timestamp_warnings,
     ]
     record = ClipFeaturesV4(
-        "4.1.5",
+        "4.2.0",
         {
             **meta,
             "platform": platform,
@@ -770,7 +775,7 @@ def extract_v4(
         },
         {
             "pipeline": "ShortsLM-FE",
-            "version": "4.1.5",
+            "version": "4.2.0",
             "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
             "stage_keys": stage_keys,
         },

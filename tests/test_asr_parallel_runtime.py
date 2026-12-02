@@ -88,9 +88,21 @@ def test_v4_asr_stage_forwards_persistent_worker_flag(monkeypatch, tmp_path):
 
 
 
-def test_persistent_asr_worker_reuses_one_model_for_multiple_clips(monkeypatch):
+def test_persistent_asr_worker_reuses_one_model_without_importing_paddle_or_vidtrace(monkeypatch):
+    import builtins
+
     from shorts_intelligence.telemetry.asr import _persistent_transcription_worker
 
+    forbidden_imports = []
+    original_import = builtins.__import__
+
+    def guarded_import(name, *args, **kwargs):
+        if name == "paddle" or name.startswith("paddle.") or name == "vidtrace" or name.startswith("vidtrace."):
+            forbidden_imports.append(name)
+            raise AssertionError(f"Persistent ASR worker must not import {name}.")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
     construction_calls = []
     transcription_calls = []
 
@@ -165,3 +177,4 @@ def test_persistent_asr_worker_reuses_one_model_for_multiple_clips(monkeypatch):
     assert all(response["engine"] == "faster-whisper-cpu" for response in connection.responses)
     assert all(response["language"] == "en" for response in connection.responses)
     assert connection.closed is True
+    assert forbidden_imports == []
