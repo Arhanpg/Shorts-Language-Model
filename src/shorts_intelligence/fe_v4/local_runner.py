@@ -1661,24 +1661,17 @@ def check_feature_destination(
 ) -> None:
     """Verify token access to the private feature repository without downloading media."""
     try:
-        token = _resolve_github_token(
-            github_token,
-            token_env,
+        candidates = _resolve_github_token_candidates(
+            github_token, token_env,
             prompt=github_token_prompt,
             use_github_cli=github_token_gh_cli,
         )
-    except ValueError as exc:
-        console.print(f"[red]{exc}[/red]")
-        raise typer.Exit(code=2) from exc
-    if not token:
-        console.print(
-            f"[red]No GitHub token supplied.[/red] Pass --github-token, use "
-            f"--github-token-prompt, or set {token_env}."
-        )
-        raise typer.Exit(code=2)
-    try:
-        publisher = GitHubFeaturePublisher(
-            destination_repo, destination_branch, destination_prefix, token
+        if not candidates:
+            raise RuntimeError(
+                "No GitHub token found. Configure the two token variables in the project-root .env."
+            )
+        token, publisher = _select_accessible_github_token(
+            candidates, destination_repo, destination_branch, destination_prefix
         )
         head = publisher.get_branch_head()
     except (ValueError, RuntimeError, requests.RequestException) as exc:
@@ -1739,22 +1732,20 @@ def run_local_features(
 ) -> None:
     """Process the next N unique URLs, publish each clip, then clean local media/features."""
     try:
-        token = _resolve_github_token(
-            github_token,
-            token_env,
+        candidates = _resolve_github_token_candidates(
+            github_token, token_env,
             prompt=github_token_prompt,
             use_github_cli=github_token_gh_cli,
         )
-    except ValueError as exc:
-        console.print(f"[red]{exc}[/red]")
+        if not dry_run:
+            token, _validated_publisher = _select_accessible_github_token(
+                candidates, destination_repo, destination_branch, destination_prefix
+            )
+        else:
+            token = candidates[0][1] if candidates else ""
+    except (ValueError, RuntimeError, requests.RequestException) as exc:
+        console.print(f"[bold red]GitHub credential error:[/bold red] {exc}")
         raise typer.Exit(code=2) from exc
-    if not dry_run and not token:
-        console.print(
-            f"[red]Missing GitHub token.[/red] Pass --github-token, use "
-            f"--github-token-prompt, or set {token_env}. "
-            "The token must access the private destination repository with Contents: Read and write."
-        )
-        raise typer.Exit(code=2)
     for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ.setdefault(key, "1")
     runner: LocalFeatureRunner | None = None
