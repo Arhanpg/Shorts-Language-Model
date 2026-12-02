@@ -1416,7 +1416,7 @@ class LocalFeatureRunner:
                             f"| output={output_dir}"
                         )
                         completed_this_run += 1
-                        return
+                        continue
                     self.store.set_pending_publish(item, str(record["media"]["sha256"]), output_dir, files)
                     try:
                         commit_sha = self.publisher.publish(
@@ -1842,6 +1842,15 @@ def run_local_features(
     except (ValueError, RuntimeError, requests.RequestException) as exc:
         console.print(f"[bold red]GitHub credential error:[/bold red] {exc}")
         raise typer.Exit(code=2) from exc
+    if local_only:
+        output_dir = output_dir.expanduser().resolve()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        default_state = Path(".shortslm/local_features_v4_1_4.sqlite3")
+        default_work = Path(".shortslm/local_feature_work_v4_1_4")
+        if state_db == default_state:
+            state_db = output_dir / ".shortslm" / "local_features_v4_1_4.sqlite3"
+        if work_dir == default_work:
+            work_dir = output_dir / ".work"
     for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ.setdefault(key, "1")
     runner: LocalFeatureRunner | None = None
