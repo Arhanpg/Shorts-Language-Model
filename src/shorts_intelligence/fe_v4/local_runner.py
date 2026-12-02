@@ -2371,7 +2371,7 @@ def run_local_features(
     ),
     reprocess_completed: bool = typer.Option(
         False, "--reprocess-completed",
-        help="Re-download and rebuild feature outputs for URLs already marked completed.",
+        help="Deprecated compatibility flag; completed media IDs are always skipped.",
     ),
     dry_run: bool = typer.Option(False, "--dry-run"),
 ) -> None:
@@ -2444,6 +2444,8 @@ def local_feature_status(
     ),
 ) -> None:
     """Show local completion and pending-upload counts."""
+    if state_db == Path(".shortslm/local_features.sqlite3"):
+        state_db = _find_project_root() / ".shortslm" / "local_features.sqlite3"
     store = LocalFeatureStore(state_db)
     try:
         table = Table(title="ShortsLM local feature ledger")
