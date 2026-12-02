@@ -923,6 +923,36 @@ def _append_jsonl(path: Path, payload: dict[str, Any]) -> None:
         os.fsync(stream.fileno())
 
 
+def _copy_local_artifacts(
+    files: dict[str, Path],
+    output_dir: Path,
+) -> list[str]:
+    """Copy upload-shaped artifacts into a tidy local tree without duplicate training views."""
+    root = output_dir.expanduser().resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    local_files: list[str] = []
+
+    for remote_name, source_path in sorted(files.items()):
+        source_resolved = source_path.resolve()
+        try:
+            relative_source = source_resolved.relative_to(root)
+        except ValueError:
+            relative_source = None
+
+        # build_training_views already writes one canonical copy under this directory.
+        if relative_source and relative_source.parts[:1] == ("training_views",):
+            local_files.append(relative_source.as_posix())
+            continue
+
+        target_path = root / Path(remote_name).name
+        if source_resolved != target_path.resolve():
+            shutil.copy2(source_resolved, target_path)
+        if target_path.name != "upload.fe-v4.json":
+            local_files.append(target_path.name)
+
+    return sorted(set(local_files))
+
+
 class LocalFeatureRunner:
     def __init__(
         self, *, input_dir: Path, limit: int, platform: str,
@@ -1364,25 +1394,7 @@ class LocalFeatureRunner:
                     shutil.rmtree(download_dir, ignore_errors=True)
                     files = build_upload_files(item, record, output_dir, self.destination_prefix)
                     if self.local_only:
-                        local_files: list[str] = []
-                        for remote_name, source_path in sorted(files.items()):
-                            source_resolved = source_path.resolve()
-                            try:
-                                relative_source = source_resolved.relative_to(output_dir.resolve())
-                            except ValueError:
-                                relative_source = None
-
-                            # Keep training views in their own directory. Flattening them
-                            # into the clip root duplicated the same JSONL files.
-                            if relative_source and relative_source.parts[:1] == ("training_views",):
-                                local_files.append(relative_source.as_posix())
-                                continue
-
-                            target_path = output_dir / Path(remote_name).name
-                            if source_resolved != target_path.resolve():
-                                shutil.copy2(source_path, target_path)
-                            if target_path.name != "upload.fe-v4.json":
-                                local_files.append(target_path.name)
+                        local_files = _copy_local_artifacts(files, output_dir)
                         # Keep the sanitized, portable feature JSON as the canonical
                         # feature record while preserving raw extractor artifacts too.
                         feature_name = f"{item.media_id}{_FEATURE_SUFFIX}"
