@@ -1,4 +1,4 @@
-# Local-only laptop mode (v4.2.2)
+# Local-only laptop mode (v4.2.3)
 
 The runner now supports a local-only mode. It downloads and analyzes permitted YouTube Shorts/Instagram Reels on the Windows computer, does not resolve or validate a GitHub token, never contacts the GitHub API, and never publishes artifacts. Video-platform access is still required to acquire media.
 
@@ -34,28 +34,29 @@ Check progress with `shorts-lm features status`.
 
 ---
 
-# Local Windows ShortsLM Feature Extraction (v4.2.2)
+# Local Windows ShortsLM Feature Extraction (v4.2.3)
 
 This is the native Windows CLI runner for the discovered YouTube Shorts and Instagram Reels URL lists. It does not use Google Colab.
 
-## v4.2.2 quality and throughput improvements
+## v4.2.3 quality and throughput improvements
 
 ### OCR throughput and language coverage
 
-The previous laptop run spent 136–744 seconds per clip in OCR. The revised path uses one cached PP-OCRv6 small detector and a script-specific recognition model, with ONNX Runtime CPU inference, a 4–6-thread intra-op budget, sequential execution, and frame recognition batches. The graph optimization level is the numeric ONNX Runtime enum value `99` (`ORT_ENABLE_ALL`); the prior string value caused the 25 inspected v4.2.0 bundles to fail OCR initialization entirely.
+The previous laptop run spent 136–744 seconds per clip in OCR. The revised path uses one cached PP-OCRv6 small detector with script-specific PP-OCRv5 mobile recognizers, ONNX Runtime CPU inference, a 4–6-thread intra-op budget, sequential execution, and recognition batching. The graph optimization level is the numeric ONNX Runtime enum value `99` (`ORT_ENABLE_ALL`); the prior string value caused the 25 inspected v4.2.0 bundles to fail OCR initialization entirely.
 
 Recognizer selection is driven by Whisper's detected spoken language, which is only a hint for the on-screen script:
 
-- English and the PP-OCRv6 small Latin-script route use `PP-OCRv6_small_rec`.
-- Hindi and Marathi use the PP-OCRv5 Devanagari mobile recognizer.
-- Tamil uses the PP-OCRv5 Tamil mobile recognizer.
-- Telugu uses the PP-OCRv5 Telugu mobile recognizer.
-- Kannada uses the PP-OCRv3 Kannada mobile checkpoint and carries an extra review warning because model/language-code documentation differs.
-- Urdu/Sindhi/Arabic, Thai, Greek, and Cyrillic routes use their documented recognizers.
+- English uses the English-specific `en_PP-OCRv5_mobile_rec`.
+- Supported Latin-script languages use `latin_PP-OCRv5_mobile_rec`.
+- Simplified/Traditional Chinese and Japanese use the PP-OCRv5 multilingual `PP-OCRv5_mobile_rec`.
+- Korean uses `korean_PP-OCRv5_mobile_rec`.
+- Hindi, Marathi and other documented Devanagari languages use `devanagari_PP-OCRv5_mobile_rec`.
+- Tamil, Telugu, Arabic/Urdu/Sindhi, Thai, Greek and Cyrillic use their documented PP-OCRv5 recognizers.
+- Kannada uses `ka_PP-OCRv3_mobile_rec`, the listed Kannada checkpoint, and carries a manual-review warning.
 
 The ASR language does not prove the captions or overlays use that same script. The OCR modality is marked partial when selected from a speech-language hint; review OCR text before using it as a label. When there is no verified local recognizer for a script, OCR is marked `unavailable` and is not run with an unrelated recognizer. The current local PaddleOCR setup does not yet cover every Indian script, including Bengali, Gujarati, Malayalam, Odia and Punjabi. These languages need a separately validated scene-text model before OCR-dependent training; no English fallback is used.
 
-The 12-frame evidence cap is retained. The recognizer cache is process-wide and bounded, so repeated languages reuse loaded models instead of initializing them for every video. See [PaddleOCR's current text-recognition model table](https://www.paddleocr.ai/latest/en/version3.x/module_usage/text_recognition.html) for model coverage.
+The 12-frame evidence cap is retained. The recognizer cache is process-wide and bounded, so repeated languages reuse loaded models instead of initializing them for every video. The model names follow [PaddleOCR's current text-recognition model table](https://www.paddleocr.ai/latest/en/version3.x/module_usage/text_recognition.html).
 
 ### ASR and Windows process safety
 
@@ -111,7 +112,7 @@ The default scheduler interleaves Instagram and YouTube in stable round-robin or
 For each selected video, the runner:
 
 1. Downloads it into a unique temporary folder under `<output-root>/.work/downloads` in local-only mode.
-2. Runs the v4.2.2 feature engine (FFprobe, full-duration visual sampling/proxies, audio features, Faster-Whisper ASR, cached PP-OCRv6 small text spans and QA, events, SFDL and optional Tier-A Parquet), then preserves downloader-supplied source metadata and creates an unlabeled VLM annotation template.
+2. Runs the v4.2.3 feature engine (FFprobe, full-duration visual sampling/proxies, audio features, Faster-Whisper ASR, cached PP-OCRv6 small text spans and QA, events, SFDL and optional Tier-A Parquet), then preserves downloader-supplied source metadata and creates an unlabeled VLM annotation template.
 3. Deletes the local media download after feature extraction is complete.
 4. Builds task-specific JSONL views for general-LM corpus curation, ASR segments, and VLM evidence, plus a training manifest. These are schema-ready views, not automatically approved training examples.
 5. Publishes that video's artifacts together in one Git tree/commit update to the private repository: **Arhanpg/ShortsLM-Personal-Features**.
@@ -167,7 +168,7 @@ The bounded producer/consumer queue prevents the whole 300k URL inventory or hun
 
 ASR and OCR CUDA availability are detected independently. For Faster-Whisper, `--device auto` checks the CTranslate2 device count and the runtime libraries required by the installed CTranslate2 build before selecting CUDA. On Windows, the current Faster-Whisper GPU requirements include CUDA 12 cuBLAS and cuDNN 9. Your uploaded terminal log showed `cublas64_12.dll` missing; the old detector reported a CUDA device but did not verify these DLLs, so the worker retried CUDA and fell back to CPU. The updated startup probe selects CPU deliberately and reports the missing library instead of repeating failed GPU initialization. With a usable ASR CUDA runtime, OCR defaults to CPU on the shared RTX 3050 4 GB GPU. The OCR ONNX setting is corrected to numeric value `99` (`ORT_ENABLE_ALL`) rather than the string that caused all OCR stages in your v4.2.0 pilot to fail.
 
-The v4.2.2 feature engine retains the 12-frame OCR evidence limit, ASR, audio analysis and full-duration visual sampling. It changes the CPU OCR model/runtime profile and safe process ownership; it does not claim Pose, VLM, music mood or source separation outputs that are not configured.
+The v4.2.3 feature engine retains the 12-frame OCR evidence limit, ASR, audio analysis and full-duration visual sampling. It changes the CPU OCR model/runtime profile and safe process ownership; it does not claim Pose, VLM, music mood or source separation outputs that are not configured.
 
 The `*.vlm-annotation.json` file is deliberately **UNLABELED**. It links hook-window, transcript, OCR, and visual-event evidence and defines targets for hook mechanisms, script/delivery, setup/escalation/payoff/CTA, visual storytelling, and engagement hypotheses. It does not assert a causal explanation for why a Reel received views. Baseline frame images are not exported, so this template is not yet VLM-training-ready. A later visual-asset-pack stage must retain selected frames in a suitable object store and add human-reviewed labels plus explicit model-training permission before fine-tuning.
 
