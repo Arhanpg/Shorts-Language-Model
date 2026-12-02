@@ -219,7 +219,7 @@ class LocalFeatureStore:
         marker = f"migration:{legacy_path}"
         if self.get_meta(marker) == "complete":
             return 0
-        source = sqlite3.connect(f"file:{legacy_path.as_posix()}?mode=ro", uri=True, timeout=15)
+        source = sqlite3.connect(f"{legacy_path.as_uri()}?mode=ro", uri=True, timeout=15)
         source.row_factory = sqlite3.Row
         migrated = 0
         try:
