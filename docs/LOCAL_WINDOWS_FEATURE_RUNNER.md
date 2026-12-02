@@ -1,4 +1,4 @@
-# Local-only laptop mode (v4.1.6)
+# Local-only laptop mode (v4.1.7)
 
 The runner now supports a local-only mode. It downloads and analyzes permitted YouTube Shorts/Instagram Reels on the Windows computer, does not resolve or validate a GitHub token, never contacts the GitHub API, and never publishes artifacts. Video-platform access is still required to acquire media.
 
@@ -32,13 +32,13 @@ Use `--output-dir "F:\\somewhere\\else"` to override the default output root. Ch
 
 This is the native Windows CLI runner for the discovered YouTube Shorts and Instagram Reels URL lists. It does not use Google Colab.
 
-## v4.1.6 quality and throughput improvements
+## v4.1.7 quality and throughput improvements
 
 The local runner now enables a **persistent ASR worker** for batch extraction. Faster-Whisper/VidTrace model initialization is reused across clips in one run; requests to the warm worker are serialized, while video download, decoding, visual analysis and audio analysis continue in bounded parallel workers. The configured ASR timeout still applies. If the worker hangs or crashes, it is terminated and rebuilt for the next clip. The worker is released when the local runner exits.
 
 PaddleOCR now uses one process-wide cache (up to four language/device configurations) instead of loading a separate model in each feature-worker thread. PaddleOCR prediction is serialized because mutable predictor instances should not be assumed thread-safe. Other feature stages remain parallel. On a 4 GB RTX 3050, the recommended automatic device policy remains ASR on CUDA and OCR on CPU.
 
-Visual sampling now uses 2 frames/second, up to 96 frames, with low-resolution Farneback optical-flow motion proxies and frame-level sharpness, luminance and contrast summaries. Histogram cuts remain candidate events, not ground-truth scene boundaries. `person_ratio` remains unavailable; this change does not add a person detector, pose estimator, VLM, music mood classifier or source-separation model.
+Visual sampling targets 2 frames/second with a maximum of 180 frames. Its interval adapts to clip duration so the sample spans the full video rather than stopping after the opening 48 seconds. The probe also records low-resolution Farneback optical-flow motion proxies and frame-level sharpness, luminance and contrast summaries. Histogram cuts remain candidate events, not ground-truth scene boundaries; the run report records the actual sampling rate. `person_ratio` remains unavailable; this change does not add a person detector, pose estimator, VLM, music mood classifier or source-separation model.
 
 Local training JSONL files stay once under `training_views/`; they are no longer copied a second time into the clip root. The root contains the canonical feature/SFDL/Parquet/annotation artifacts and local manifest. Source MP4s are deleted after extraction.
 
