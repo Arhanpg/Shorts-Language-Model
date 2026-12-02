@@ -36,6 +36,7 @@ from shorts_intelligence.fe_v4.ledger import StageLedger
 from shorts_intelligence.fe_v4.parallel import iter_parallel_results
 from shorts_intelligence.fe_v4.pipeline import extract_v4
 from shorts_intelligence.fe_v4.training_export import build_training_views
+from shorts_intelligence.telemetry.asr import shutdown_persistent_asr_worker
 
 features_app = typer.Typer(
     name="features",
@@ -979,7 +980,10 @@ class LocalFeatureRunner:
         self.ledger = StageLedger(self.state_root / "fe_v4_stage_ledger.sqlite3")
 
     def close(self) -> None:
-        self.store.close()
+        try:
+            self.store.close()
+        finally:
+            shutdown_persistent_asr_worker()
 
     def _cleanup_completed_outputs(self) -> int:
         """Finish local cleanup interrupted after a remote upload was confirmed."""
@@ -1115,6 +1119,7 @@ class LocalFeatureRunner:
             asr_compute_type="int8_float16" if self.devices["asr_device"] == "cuda" else "int8",
             asr_timeout_seconds=self.asr_timeout_seconds,
             asr_cpu_threads=self.cpu_threads,
+            persistent_asr_worker=True,
             enable_asr=True, enable_audio_analysis=True, enable_ocr=True,
             ocr_max_frames=self.ocr_max_frames,
             ocr_confidence_threshold=0.50,
@@ -1386,8 +1391,8 @@ class LocalFeatureRunner:
                             "canonical_url": item.url,
                             "media_sha256": record.get("media", {}).get("sha256"),
                             "created_at": datetime.now(UTC).isoformat(),
-                            "feature_engine_version": "4.1.3",
-                            "runner_version": "4.1.5",
+                            "feature_engine_version": "4.1.4",
+                            "runner_version": "4.1.6",
                             "artifacts": sorted(set(local_files + [feature_name])),
                             "rights": record.get("rights", {
                                 "status": "NOT_ASSESSED",
@@ -1546,8 +1551,8 @@ class LocalFeatureRunner:
         elapsed = time.monotonic() - started
         report = {
             "schema_version": "shortslm.local-feature-run.v1",
-            "runner_version": "4.1.4",
-            "feature_engine_version": "4.1.3",
+            "runner_version": "4.1.6",
+            "feature_engine_version": "4.1.4",
             "input_dir": str(self.input_dir.resolve()),
             "mode": "local_only" if self.local_only else "github_publish",
             "output_directory": str(self.output_dir) if self.local_only else None,
