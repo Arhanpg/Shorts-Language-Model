@@ -30,24 +30,6 @@ Existing bundles are backed up before rebuilding and restored, with the complete
 
 Check progress with `shorts-lm features status`.
 
-Start with the interrupted 25-video batch:
-
-```powershell
-shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only
-```
-
-After inspecting the 25-video outputs, run the next 1,000 with the same command and `--limit 1000`. Re-running the normal command selects the next unseen IDs, not the first items again. Completed IDs are always excluded, including when an old command still includes `--reprocess-completed`; the flag is now deprecated and ignored. `--retry-failed` only reattempts permanent failures. Temporarily deferred YouTube IDs are automatically eligible on the next normal run.
-
-Do not use `--reprocess-completed` to refresh OCR or feature extraction. Completed IDs are immutable deduplication records. If a feature-engine migration requires a rebuild, use an explicit, separately managed reset/namespace procedure; never erase the production completed-ID ledger as a shortcut.
-
-Normal resume batch:
-
-```powershell
-shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 1000 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only
-```
-
-Use `--output-dir "F:\\somewhere\\else"` to override the default output root. Check progress with `shorts-lm features status`.
-
 **Rights and training:** public accessibility does not grant permission to download, retain, redistribute, or use media for model training. The runner records rights as not assessed unless supported metadata says otherwise. Training views remain ineligible until permission and human-review gates are satisfied. Follow applicable platform terms, creator permissions, and local law.
 
 ---
@@ -71,9 +53,11 @@ Recognizer selection is driven by Whisper's detected spoken language, which is o
 - Kannada uses the PP-OCRv3 Kannada mobile checkpoint and carries an extra review warning because model/language-code documentation differs.
 - Urdu/Sindhi/Arabic, Thai, Greek, and Cyrillic routes use their documented recognizers.
 
-The ASR language does not prove the captions or overlays use that same script. All OCR spans remain review-needed; do not treat model confidence as a human-verified transcript. When there is no verified local recognizer for a script, OCR is marked `unavailable` and is not run with an unrelated recognizer. The current local PaddleOCR setup does not yet cover every Indian script, including Bengali, Gujarati, Malayalam, Odia and Punjabi. These languages need a separately validated scene-text model before OCR-dependent training; no English fallback is used.
+The ASR language does not prove the captions or overlays use that same script. The OCR modality is marked partial when selected from a speech-language hint; review OCR text before using it as a label. When there is no verified local recognizer for a script, OCR is marked `unavailable` and is not run with an unrelated recognizer. The current local PaddleOCR setup does not yet cover every Indian script, including Bengali, Gujarati, Malayalam, Odia and Punjabi. These languages need a separately validated scene-text model before OCR-dependent training; no English fallback is used.
 
-The 12-frame evidence cap is retained. The recognizer cache is process-wide and bounded, so repeated languages reuse loaded models instead of initializing them for every video. See [PaddleOCR's current text-recognition model table](https://www.paddleocr.ai/latest/en/version3.x/module_usage/text_recognition.html) for model coverage.### ASR and Windows process safety
+The 12-frame evidence cap is retained. The recognizer cache is process-wide and bounded, so repeated languages reuse loaded models instead of initializing them for every video. See [PaddleOCR's current text-recognition model table](https://www.paddleocr.ai/latest/en/version3.x/module_usage/text_recognition.html) for model coverage.
+
+### ASR and Windows process safety
 
 The persistent child worker now uses Faster-Whisper directly and does **not** import VidTrace or PaddlePaddle. The previous VidTrace shutdown path called a GPU cleanup routine that imported Paddle into the ASR child process while the parent process already held PaddleOCR, matching the `libpaddle.pyd` conflict in the Windows log. ASR remains one warm, serialized worker with timeout/restart protection; startup now checks for the CUDA 12 cuBLAS and cuDNN 9 runtime libraries as well as the CTranslate2 device count. If a required DLL is missing, the run selects CPU deliberately and reports the missing library, rather than starting CUDA and paying for a failed initialization on each batch. GPU inference concurrency remains one to protect the 4 GB RTX 3050.
 
