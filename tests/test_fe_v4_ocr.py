@@ -66,7 +66,8 @@ def test_extract_ocr_features_samples_frames_and_aggregates(monkeypatch, tmp_pat
     assert any("hook_window" in frame[0].reason for frame in captured["frames"])
     assert captured["kwargs"]["language"] == "hi"
     assert captured["kwargs"]["ocr_version"] == "PP-OCRv5_devanagari"
-    assert result["status"] == "complete"
+    assert result["status"] == "partial"
+    assert "Human-review OCR spans" in result["note"]
     assert result["accepted_count"] == 1
     assert result["track_count"] == 1
     assert result["text_char_count"] == len("HELLO SHORTS")
@@ -96,7 +97,8 @@ def test_thai_ocr_language_uses_thai_specific_profile():
     language, version, note = ocr_module.resolve_ocr_language("th")
     assert language == "th"
     assert version == "PP-OCRv5_thai"
-    assert note is None
+    assert note is not None
+    assert "Human-review OCR spans" in note
 
 
 def test_thai_locale_ocr_language_uses_thai_specific_profile():
@@ -154,7 +156,8 @@ def test_supported_indian_languages_get_explicit_recognizers_and_others_are_bloc
     for source_language, expected_route in expected.items():
         language, version, note = ocr_module.resolve_ocr_language(source_language)
         assert (language, version) == expected_route
-        assert note is None or source_language == "Kannada"
+        assert note is not None
+        assert "Human-review OCR spans" in note
 
     for source_language in ("Assamese", "Bengali", "Gujarati", "Malayalam", "Odia", "Punjabi"):
         language, version, note = ocr_module.resolve_ocr_language(source_language)
