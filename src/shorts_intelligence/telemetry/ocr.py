@@ -27,9 +27,34 @@ class OCRError(RuntimeError):
 _ENGINE_CACHE: OrderedDict[tuple[Any, ...], tuple[Any, str]] = OrderedDict()
 _ENGINE_CACHE_LOCK = threading.RLock()
 _ENGINE_INFERENCE_LOCK = threading.RLock()
-_MAX_CACHED_ENGINES = 2
+_MAX_CACHED_ENGINES = 4
 _OCR_DETECTION_MODEL = "PP-OCRv6_small_det"
-_OCR_RECOGNITION_MODEL = "PP-OCRv6_small_rec"
+_OCR_DEFAULT_RECOGNITION_MODEL = "PP-OCRv6_small_rec"
+_OCR_RECOGNIZERS = {
+    "hi": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "mr": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "ne": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "sa": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "bh": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "bho": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "mai": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "mah": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "new": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "gom": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "ang": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "bgc": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "sck": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "ta": ("ta_PP-OCRv5_mobile_rec", "pp-ocrv5-tamil"),
+    "te": ("te_PP-OCRv5_mobile_rec", "pp-ocrv5-telugu"),
+    "kn": ("ka_PP-OCRv3_mobile_rec", "pp-ocrv3-kannada-review-required"),
+    "ur": ("arabic_PP-OCRv5_mobile_rec", "pp-ocrv5-arabic"),
+    "sd": ("arabic_PP-OCRv5_mobile_rec", "pp-ocrv5-arabic"),
+    "ar": ("arabic_PP-OCRv5_mobile_rec", "pp-ocrv5-arabic"),
+    "th": ("th_PP-OCRv5_mobile_rec", "pp-ocrv5-thai"),
+    "el": ("el_PP-OCRv5_mobile_rec", "pp-ocrv5-greek"),
+    "ru": ("cyrillic_PP-OCRv5_mobile_rec", "pp-ocrv5-cyrillic"),
+    "be": ("eslav_PP-OCRv5_mobile_rec", "pp-ocrv5-east-slavic"),
+}
 _OCR_CPU_THREADS = max(4, min(6, (os.cpu_count() or 8) // 2))
 _OCR_RECOGNITION_BATCH_SIZE = 8
 
@@ -417,6 +442,9 @@ def run_ocr(
         ) from exc
 
     actual_device = "gpu-0" if prefer_gpu and paddle_cuda_available else "cpu"
+    recognition_model, profile = _OCR_RECOGNIZERS.get(
+        language or "", (_OCR_DEFAULT_RECOGNITION_MODEL, "pp-ocrv6-small")
+    )
     init_started = time.perf_counter()
     try:
         use_onnxruntime = actual_device == "cpu"
@@ -427,7 +455,7 @@ def run_ocr(
             "device": "gpu:0" if actual_device == "gpu-0" else "cpu",
             "engine": "onnxruntime" if use_onnxruntime else "paddle_static",
             "text_detection_model_name": _OCR_DETECTION_MODEL,
-            "text_recognition_model_name": _OCR_RECOGNITION_MODEL,
+            "text_recognition_model_name": recognition_model,
             "text_recognition_batch_size": _OCR_RECOGNITION_BATCH_SIZE,
         }
         if use_onnxruntime:
@@ -448,10 +476,9 @@ def run_ocr(
         ) from exc
     init_elapsed_ms = (time.perf_counter() - init_started) * 1000.0
 
-    # One compact profile avoids downloading a separate server detector and a
-    # different recognizer for each ASR language. CPU uses ONNX Runtime; explicitly
-    # requested GPU OCR uses Paddle Static and the same model weights.
-    profile = "pp-ocrv6-small"
+    # One compact detector is shared; the recognition checkpoint changes only
+    # when the ASR hint identifies a documented script-specific model. CPU uses
+    # ONNX Runtime while GPU mode uses Paddle Static.
     runtime = "onnxruntime" if actual_device == "cpu" else "paddle-static"
     spans = []
     inference_started = time.perf_counter()
