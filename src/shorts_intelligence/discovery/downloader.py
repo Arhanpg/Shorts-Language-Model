@@ -7,6 +7,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,11 @@ from shorts_intelligence.discovery.models import DiscoveredCandidate
 
 class DownloadError(RuntimeError):
     """A source-specific downloader could not produce a local MP4."""
+
+
+# Keep YouTube extractor sessions serialized across download-worker threads. Other
+# platform downloads remain concurrent; yt-dlp also applies bounded request pacing.
+_YOUTUBE_DOWNLOAD_LOCK = threading.Lock()
 
 
 def _is_access_or_transport_failure(error: BaseException) -> bool:
@@ -173,20 +180,26 @@ def _download_with_ytdlp(candidate: DiscoveredCandidate, output_dir: Path) -> Pa
         options["js_runtimes"] = {"node": {"path": node_runtime}}
 
     try:
-        with YoutubeDL(options) as ydl:
-            info = ydl.extract_info(str(candidate.canonical_url), download=True)
-            if not isinstance(info, dict):
-                raise DownloadError("yt-dlp returned no video information.")
-            _capture_youtube_metadata(candidate, info)
-            requested = info.get("requested_downloads") or []
-            candidate_paths = [
-                Path(item["filepath"]) for item in requested
-                if isinstance(item, dict) and item.get("filepath")
-            ]
-            candidate_paths += [
-                Path(ydl.prepare_filename(info)),
-                output_dir / f"{candidate.source_id}.mp4",
-            ]
+        download_guard = (
+            _YOUTUBE_DOWNLOAD_LOCK
+            if candidate.platform == "youtube"
+            else nullcontext()
+        )
+        with download_guard:
+            with YoutubeDL(options) as ydl:
+                info = ydl.extract_info(str(candidate.canonical_url), download=True)
+                if not isinstance(info, dict):
+                    raise DownloadError("yt-dlp returned no video information.")
+                _capture_youtube_metadata(candidate, info)
+                requested = info.get("requested_downloads") or []
+                candidate_paths = [
+                    Path(item["filepath"]) for item in requested
+                    if isinstance(item, dict) and item.get("filepath")
+                ]
+                candidate_paths += [
+                    Path(ydl.prepare_filename(info)),
+                    output_dir / f"{candidate.source_id}.mp4",
+                ]
     except DownloadError:
         raise
     except Exception as exc:
