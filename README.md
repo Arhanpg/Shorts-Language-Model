@@ -153,40 +153,47 @@ Processing resumes from a downloaded MP4 when ASR/OCR fails. The SQLite database
 
 ### Local-only feature extraction on Windows
 
-For laptop extraction without GitHub authentication or automated publishing, use the `--local-only` mode. All durable per-video artifacts are written to:
+For laptop extraction without GitHub authentication or automated publishing, use `--local-only`. Per-video feature artifacts are written to:
 
-`F:\Personal features\ShortsLM-Personal-Features\personal_pilot\Local features`
+`F:\\Personal features\\ShortsLM-Personal-Features\\personal_pilot\\Local features`
 
-25-video throughput test (rebuild prior completed outputs and retry failures):
+The permanent deduplication database is deliberately stored in the **Shorts-Language-Model checkout**, not on the feature-output drive:
+
+`D:\\Shorts LLM\\Shorts-Language-Model\\.shortslm\\local_features.sqlite3`
+
+The first run after this update automatically migrates the previous `F:\\...\\Local features\\.shortslm\\local_features_v4_1_4.sqlite3` ledger into this project-local database when that legacy file is present. The migration preserves completed video IDs and moves interrupted in-flight entries to retryable state. The database is gitignored; do not delete the project `.shortslm` directory if you want the completed-ID history to survive cleanup of URL files or feature outputs.
+
+Run the pilot with the normal skip-completed policy:
 
 ```powershell
-shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only --reprocess-completed --retry-failed
+shorts-lm features run --input-dir "D:\\Shorts LLM\\Shorts-Language-Model\\data\\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only
 ```
 
-After merging the v4.2.0 performance update, upgrade the active environment:
+For the next batch, use the same command with `--limit 1000`. Re-running it processes the next 1,000 eligible IDs not already marked completed/active in the project-local SQLite ledger. This remains true if you delete/replace the input text files or delete the corresponding F: per-video feature folders. The only way to reset history is to deliberately remove or replace `.shortslm\\local_features.sqlite3`; do not do that for routine disk cleanup.
+
+**Do not pass `--reprocess-completed`.** It is retained only as a compatibility flag for old commands and is now ignored; completed IDs are permanently excluded. `--retry-failed` is optional and only reattempts permanent failures. Temporarily deferred YouTube IDs are selected automatically on the next normal run. A run-level source circuit breaker prevents additional YouTube requests after 429/bot-check while allowing Instagram downloads to continue.
+
+Upgrade the active environment after merging:
 
 ```powershell
 python -m pip install --upgrade "paddleocr>=3.7,<4" "onnxruntime>=1.20,<2" "yt-dlp[default]>=2026.11.23"
 ```
 
-For the YouTube JavaScript challenge solver, install Deno 2.3 or newer:
+The 4.2.1 OCR fix passes ONNX Runtime's numeric `GraphOptimizationLevel.ORT_ENABLE_ALL` value (`99`) rather than the invalid string used by 4.2.0. The previous 25 uploaded v4.2.0 bundles showed 0 OCR spans because initialization failed; they are not evidence that those clips contained no text. After upgrading, run a small pilot and verify OCR detections before scaling.
+
+Your latest log showed `cublas64_12.dll` missing even though CTranslate2 reported a CUDA device. The new startup probe checks both CUDA 12 cuBLAS and cuDNN 9 before selecting Faster-Whisper CUDA. When either is missing, the run reports the exact missing library and chooses CPU intentionally rather than repeatedly attempting a GPU backend that cannot load. Faster-Whisper's current installation guide lists cuBLAS for CUDA 12 and cuDNN 9 as GPU requirements. See the [Windows GPU setup guide](docs/GPU_SETUP_WINDOWS.md).
+
+Whisper now skips word-level timestamp alignment because the exported ShortsLM ASR view uses segment-level start/end timestamps; the transcript text and segment times remain. The persistent worker and beam size are retained. Do not increase feature workers beyond two on the RTX 3050 4 GB machine until a measured run shows sufficient memory and throughput headroom.
+
+Check the ledger and state location at any time:
 
 ```powershell
-irm https://deno.land/install.ps1 | iex
-deno --version
+shorts-lm features status
 ```
 
-The current yt-dlp EJS guide recommends Deno; Node is supported from version 22 but is not forced by ShortsLM.
+MP4 downloads remain temporary under the F: output root's `.work` folder and are removed after extraction. Completed features remain in per-video folders on F:. The project-local SQLite database, not the presence of those folders, is the source of truth for whether a video has already been processed.
 
-When upgrading a ledger that already marks pilot clips completed, add `--reprocess-completed` once to rebuild those clips with the new OCR profile. Add `--retry-failed` only when you want to retry previously failed items; omit both flags for normal future batches. The v4.2.0 command above includes both flags for your interrupted 25-video batch.
-
-After manually checking the JSON, ASR, OCR and training-view outputs, run the next 1,000 with the same command and `--limit 1000`. The local SQLite ledger skips completed IDs on subsequent runs. No GitHub token is read and no GitHub API request or push is made. Use `--output-dir` to change the destination. The MP4 scratch downloads are removed after successful extraction; generated feature artifacts and per-video manifests are retained.
-
-The v4.2.0 local batch runner keeps Faster-Whisper warm in a dedicated worker that never imports Paddle/VidTrace, eliminating the Windows Paddle DLL cross-process conflict while retaining timeout/restart protection. OCR now uses one cached PP-OCRv6 small multilingual detector/recognizer profile and ONNX Runtime CPU inference with a bounded 4–6 thread budget. This replaces the previous server/medium CPU model path and the per-language model initialization overhead. PaddleOCR inference stays serialized around its shared predictor; two whole-video feature jobs overlap downloads, audio decode, visual analysis and non-OCR stages. YouTube pre-download sleeps of 5–10 seconds have been removed, yt-dlp no longer forces the failing Node runtime, and Deno is preferred when available. The local outputs still distinguish measured proxies from semantic labels: no person/pose detector, VLM, music-mood classifier or source-separation model is claimed by this baseline.
-
-For YouTube, the downloader serializes extractor sessions and applies yt-dlp request pacing to reduce guest-session 429s. Anonymous access is not guaranteed: YouTube may still block a flagged IP or require sign-in for a particular video. An optional PO-token plugin can be installed with `pip install -e ".[youtube-pot]"` and a local provider service; see [the local runner guide](docs/LOCAL_WINDOWS_FEATURE_RUNNER.md). The provider may help with some bot checks, but it does not override IP-based login restrictions or guarantee every download. After a 429 or bot-check response, ShortsLM pauses further YouTube requests for the rest of that batch while Instagram downloads continue. Those YouTube IDs are checkpointed as deferred and are selected automatically by the next normal run after a cooldown.
-
-The per-video JSONL views are **schema-ready, not automatically training-eligible**. Training still requires appropriate media permission, retained/linked input assets where needed, and human-reviewed targets. Do not treat machine transcripts or OCR as verified labels.
+The local JSONL views remain schema-ready, not automatically training-eligible. Rights are still unassessed and machine transcripts/OCR require quality review; do not fine-tune on them as ground truth without verification and permissions.
 
 ## Local persistence and deduplication
 
