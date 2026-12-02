@@ -1049,6 +1049,33 @@ def build_vlm_annotation_template(
     }
 
 
+def _probe_asr_cuda_runtime() -> tuple[bool, list[str]]:
+    """Verify the CUDA/cuDNN shared libraries required by Faster-Whisper."""
+    if os.name == "nt":
+        import ctypes
+
+        loader = getattr(ctypes, "WinDLL", ctypes.CDLL)
+        required = ("cublas64_12.dll", "cudnn64_9.dll")
+        missing: list[str] = []
+        for library in required:
+            try:
+                loader(library)
+            except OSError:
+                missing.append(library)
+        return not missing, missing
+
+    import ctypes
+
+    required = ("libcublas.so.12", "libcudnn.so.9")
+    missing = []
+    for library in required:
+        try:
+            ctypes.CDLL(library)
+        except OSError:
+            missing.append(library)
+    return not missing, missing
+
+
 def detect_local_devices(
     device: str = "auto",
     ocr_device: str = "auto",
@@ -1079,6 +1106,7 @@ def detect_local_devices(
         asr_cuda_count = int(ctranslate2.get_cuda_device_count())
     except Exception:
         pass
+    asr_cuda_runtime_available, asr_cuda_missing_libraries = _probe_asr_cuda_runtime()
     ocr_cuda_count = 0
     try:
         import paddle
@@ -1086,7 +1114,8 @@ def detect_local_devices(
             ocr_cuda_count = int(paddle.device.cuda.device_count())
     except Exception:
         pass
-    asr_device = "cpu" if device == "cpu" or asr_cuda_count < 1 else "cuda"
+    asr_cuda_available = asr_cuda_count > 0 and asr_cuda_runtime_available
+    asr_device = "cuda" if device != "cpu" and asr_cuda_available else "cpu"
     if ocr_device == "cpu":
         ocr_prefer_gpu = False
     elif ocr_device == "cuda":
@@ -1100,7 +1129,23 @@ def detect_local_devices(
         "gpu_name": gpu_name,
         "gpu_memory_mb": gpu_memory_mb,
         "asr_cuda_count": asr_cuda_count,
+        "asr_cuda_available": asr_cuda_available,
+        "asr_cuda_missing_libraries": asr_cuda_missing_libraries,
         "asr_device": asr_device,
+        "asr_device_reason": (
+            "CUDA 12/cuDNN runtime libraries and CTranslate2 device are available."
+            if asr_device == "cuda"
+            else (
+                "CUDA was explicitly disabled."
+                if device == "cpu"
+                else (
+                    "CTranslate2 reports no CUDA device."
+                    if asr_cuda_count < 1
+                    else "Missing Faster-Whisper runtime libraries: "
+                    + ", ".join(asr_cuda_missing_libraries)
+                )
+            )
+        ),
         "ocr_cuda_count": ocr_cuda_count,
         "ocr_device": "cuda" if ocr_prefer_gpu else "cpu",
         "ocr_prefer_gpu": ocr_prefer_gpu,
