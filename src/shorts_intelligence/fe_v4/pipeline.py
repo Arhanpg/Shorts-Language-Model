@@ -766,7 +766,7 @@ def extract_v4(
         *timestamp_warnings,
     ]
     record = ClipFeaturesV4(
-        "4.1.5",
+        "4.2.0",
         {
             **meta,
             "platform": platform,
@@ -775,7 +775,7 @@ def extract_v4(
         },
         {
             "pipeline": "ShortsLM-FE",
-            "version": "4.1.5",
+            "version": "4.2.0",
             "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
             "stage_keys": stage_keys,
         },
