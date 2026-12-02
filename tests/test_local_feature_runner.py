@@ -950,7 +950,7 @@ def test_rebuild_completed_selects_only_completed_ids_and_never_new_urls(tmp_pat
         )
         assert rebuilt == [completed]
         assert stats["claimed"] == 1
-        assert store.states()[unseen.key] if unseen.key in store.states() else None is None
+        assert unseen.key not in store.states()
         assert store.states()[completed.key] == "queued"
     finally:
         store.close()
