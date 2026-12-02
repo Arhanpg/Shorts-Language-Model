@@ -615,7 +615,7 @@ def extract_v4(
             visual.get("motion_mean"),
             None,
             "pixels/sample",
-            note="Median dense optical-flow magnitude between sampled frames; not an action label.",
+            note="Mean dense optical-flow magnitude between sampled frames; not an action label.",
         ),
         "motion_variance_proxy": FeatureValue(
             visual.get("motion_variance"),
