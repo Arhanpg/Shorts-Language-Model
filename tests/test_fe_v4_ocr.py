@@ -136,3 +136,11 @@ def test_ocr_sampler_uses_ffmpeg_when_opencv_cannot_decode(monkeypatch, tmp_path
     assert warnings == []
     assert len(calls) == 2
     assert all("ffmpeg_decode_fallback" in frame.reason for frame, _image in frames)
+
+
+
+def test_portuguese_ocr_uses_supported_latin_recognizer():
+    language, version, note = ocr_module.resolve_ocr_language("pt-BR")
+    assert language == "pt"
+    assert version == "PP-OCRv5"
+    assert note is None
