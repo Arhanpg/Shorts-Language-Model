@@ -285,14 +285,13 @@ def extract_ocr_features(
     source_language: str | None = None,
 ) -> dict[str, Any]:
     """Run PaddleOCR on representative frames and return timestamped text evidence."""
-    frames, sample_warnings = _sample_frames(video_path, duration_seconds, max_frames)
     language, ocr_version, language_note = resolve_ocr_language(source_language)
     if ocr_version == "UNSUPPORTED":
         return {
             "status": "unavailable",
             "engine": "not-run-unsupported-language",
             "spans": [],
-            "sampled_frame_count": len(frames),
+            "sampled_frame_count": 0,
             "source_language": source_language,
             "selected_language": None,
             "ocr_version": ocr_version,
@@ -307,8 +306,9 @@ def extract_ocr_features(
             "mean_accepted_confidence": None,
             "frame_text_coverage": None,
             "text_char_count": 0,
-            "note": " ".join(sample_warnings + ([language_note] if language_note else [])),
+            "note": language_note or "OCR route unsupported.",
         }
+    frames, sample_warnings = _sample_frames(video_path, duration_seconds, max_frames)
     spans, engine_name = run_ocr(
         frames, max_frames=max_frames, prefer_gpu=prefer_gpu,
         confidence_threshold=confidence_threshold,
