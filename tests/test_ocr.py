@@ -10,7 +10,7 @@ from shorts_intelligence.schemas import FrameEvidence, OCRSpan
 from shorts_intelligence.telemetry.ocr import run_ocr
 
 
-def test_paddleocr_v3_uses_ppocrv6_small_and_onednn_for_cpu(monkeypatch):
+def test_paddleocr_v3_uses_ppocrv6_small_and_onnxruntime_for_cpu(monkeypatch):
     constructor_options: dict[str, object] = {}
 
     class FakePaddleOCR:
@@ -52,14 +52,19 @@ def test_paddleocr_v3_uses_ppocrv6_small_and_onednn_for_cpu(monkeypatch):
         prefer_gpu=False,
     )
 
-    assert constructor_options["enable_mkldnn"] is True
-    assert constructor_options["cpu_threads"] in range(4, 7)
     assert constructor_options["device"] == "cpu"
-    assert constructor_options["engine"] == "paddle_static"
+    assert constructor_options["engine"] == "onnxruntime"
     assert constructor_options["text_detection_model_name"] == "PP-OCRv6_small_det"
     assert constructor_options["text_recognition_model_name"] == "PP-OCRv6_small_rec"
     assert constructor_options["text_recognition_batch_size"] == 8
-    assert engine_name == "paddleocr-3-pp-ocrv6-small-cpu-mkldnn"
+    engine_config = constructor_options["engine_config"]
+    assert engine_config["device_type"] == "cpu"
+    assert engine_config["providers"] == ["CPUExecutionProvider"]
+    assert engine_config["intra_op_num_threads"] in range(4, 7)
+    assert engine_config["inter_op_num_threads"] == 1
+    assert engine_config["execution_mode"] == "sequential"
+    assert engine_config["graph_optimization_level"] == "ORT_ENABLE_ALL"
+    assert engine_name == "paddleocr-3-pp-ocrv6-small-cpu-onnxruntime"
     assert len(spans) == 1
     assert spans[0].text == "sample text"
     assert spans[0].text_normalized == "sample text"
@@ -121,7 +126,7 @@ def test_paddleocr_v3_batches_frames_and_reuses_engine(monkeypatch):
             language="en" if not prediction_batches else "hi",
         )
         assert len(spans) == 2
-        assert engine == "paddleocr-3-pp-ocrv6-small-cpu-mkldnn"
+        assert engine == "paddleocr-3-pp-ocrv6-small-cpu-onnxruntime"
 
     assert len(constructor_calls) == 1
     assert prediction_batches == [(2, 2), (2, 2)]
