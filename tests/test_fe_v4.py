@@ -239,28 +239,25 @@ def test_github_cli_token_source_uses_hidden_cli_output(monkeypatch):
     assert calls[0][1]["timeout"] == 15
 
 
-def test_github_cli_token_source_ignores_environment_overrides(monkeypatch):
+def test_github_cli_token_source_preserves_active_environment(monkeypatch):
     from types import SimpleNamespace
 
     from shorts_intelligence.fe_v4 import local_runner
 
-    monkeypatch.setenv("GH_TOKEN", "stale-gh-token")
-    monkeypatch.setenv("GITHUB_TOKEN", "stale-github-token")
-    monkeypatch.setenv("GH_ENTERPRISE_TOKEN", "enterprise-token")
+    monkeypatch.setenv("GH_TOKEN", "active-gh-token")
+    monkeypatch.setenv("GITHUB_TOKEN", "other-token")
     captured = {}
 
     def fake_run(_command, **kwargs):
-        captured["env"] = kwargs["env"]
-        return SimpleNamespace(returncode=0, stdout="stored-login-token", stderr="")
+        captured.update(kwargs)
+        return SimpleNamespace(returncode=0, stdout="active-gh-token", stderr="")
 
     monkeypatch.setattr(local_runner.subprocess, "run", fake_run)
 
     token = local_runner._github_cli_token()
 
-    assert token == "stored-login-token"
-    assert "GH_TOKEN" not in captured["env"]
-    assert "GITHUB_TOKEN" not in captured["env"]
-    assert "GH_ENTERPRISE_TOKEN" not in captured["env"]
+    assert token == "active-gh-token"
+    assert "env" not in captured
 
 
 def test_github_cli_token_source_reports_missing_cli(monkeypatch):
@@ -284,3 +281,24 @@ def test_token_sources_are_mutually_exclusive():
         _resolve_github_token(
             "cli-token", "GH_TOKEN", use_github_cli=True
         )
+
+
+def test_uploaded_feature_directory_cleanup_removes_tree(tmp_path):
+    from shorts_intelligence.fe_v4.local_runner import _remove_local_tree
+
+    output = tmp_path / "features" / "youtube" / "video123"
+    output.mkdir(parents=True)
+    (output / "feature.json").write_text("{}", encoding="utf-8")
+    (output / "nested").mkdir()
+    (output / "nested" / "stage.json").write_text("{}", encoding="utf-8")
+
+    assert _remove_local_tree(output)
+    assert not output.exists()
+
+
+def test_uploaded_feature_directory_cleanup_is_idempotent(tmp_path):
+    from shorts_intelligence.fe_v4.local_runner import _remove_local_tree
+
+    output = tmp_path / "already-removed"
+    assert _remove_local_tree(output)
+    assert not output.exists()

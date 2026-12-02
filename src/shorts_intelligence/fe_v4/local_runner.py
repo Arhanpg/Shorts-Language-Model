@@ -834,6 +834,23 @@ def detect_local_devices(
     }
 
 
+def _remove_local_tree(path: Path, *, attempts: int = 3) -> bool:
+    """Delete a local artifact directory, retrying transient Windows file locks."""
+    path = path.expanduser()
+    for attempt in range(attempts):
+        try:
+            shutil.rmtree(path)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            if attempt + 1 == attempts:
+                return not path.exists()
+            time.sleep(0.25 * (attempt + 1))
+        if not path.exists():
+            return True
+    return not path.exists()
+
+
 def _append_jsonl(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as stream:
@@ -902,8 +919,8 @@ class LocalFeatureRunner:
         for row in self.store.completed_outputs():
             item = URLItem(row["platform"], row["media_id"], "")
             local_dir = Path(row["local_output_dir"])
-            shutil.rmtree(local_dir, ignore_errors=True)
-            if not local_dir.exists():
+            if _remove_local_tree(local_dir):
+
                 self.store.clear_completed_output(item)
                 cleaned += 1
             else:
@@ -966,8 +983,8 @@ class LocalFeatureRunner:
                 )
                 self.store.mark_completed(item, commit_sha)
                 self._update_remote_head(commit_sha)
-                shutil.rmtree(local_dir, ignore_errors=True)
-                if not local_dir.exists():
+                if _remove_local_tree(local_dir):
+
                     self.store.clear_completed_output(item)
                 successes += 1
                 console.print(f"[green]Recovered pending upload[/green] {item.platform}:{item.media_id}")
@@ -1289,8 +1306,8 @@ class LocalFeatureRunner:
                     self.store.mark_completed(item, commit_sha)
                     self._update_remote_head(commit_sha)
                     uploaded_bytes += sum(Path(path).stat().st_size for path in files.values())
-                    shutil.rmtree(output_dir, ignore_errors=True)
-                    if not output_dir.exists():
+                    if _remove_local_tree(output_dir):
+
                         self.store.clear_completed_output(item)
                     feature_values = record.get("features", {})
 
@@ -1451,25 +1468,16 @@ class LocalFeatureRunner:
 def _github_cli_token() -> str:
     """Read the authenticated github.com token from GitHub CLI without displaying it."""
     try:
-        # gh normally prefers GH_TOKEN/GITHUB_TOKEN over its saved
-        # credential-store login. Remove those overrides so this explicit
-        # mode tests the credential saved by `gh auth login`, not the same
-        # potentially stale environment token that just failed.
-        cli_env = os.environ.copy()
-        for variable in (
-            "GH_TOKEN",
-            "GITHUB_TOKEN",
-            "GH_ENTERPRISE_TOKEN",
-            "GITHUB_ENTERPRISE_TOKEN",
-        ):
-            cli_env.pop(variable, None)
+        # Preserve the caller's environment: gh auth status reports which
+        # credential is active, and gh auth token must return that same token.
+        # Stripping GH_TOKEN can silently switch to a different keyring
+        # credential that may not have access to this private repository.
         result = subprocess.run(
             ["gh", "auth", "token", "--hostname", "github.com"],
             capture_output=True,
             text=True,
             check=False,
             timeout=15,
-            env=cli_env,
         )
     except FileNotFoundError as exc:
         raise RuntimeError(
