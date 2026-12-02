@@ -1756,8 +1756,10 @@ class LocalFeatureRunner:
             },
             "youtube_download_policy": {
                 "serialized_extractor_sessions": True,
-                "sleep_requests_seconds": 0.75,
-                "sleep_before_download_seconds": [5.0, 10.0],
+                "sleep_requests_seconds": 0.5,
+                "sleep_before_download_seconds": None,
+                "maximum_video_height": 1080,
+                "js_runtime": "deno_when_available",
                 "optional_pot_provider": "bgutil-ytdlp-pot-provider",
             },
             "elapsed_seconds": round(elapsed, 2),
