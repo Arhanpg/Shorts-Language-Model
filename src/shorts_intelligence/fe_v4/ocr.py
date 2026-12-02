@@ -1,4 +1,4 @@
-"""Frame sampling and OCR feature extraction for ShortsLM-FE v4.1.3."""
+"""Frame sampling and OCR feature extraction for ShortsLM-FE v4.2.0."""
 from __future__ import annotations
 
 import math
@@ -12,47 +12,45 @@ import numpy as np
 from shorts_intelligence.schemas import FrameEvidence
 from shorts_intelligence.telemetry.ocr import _normalized_box_union_area, run_ocr
 
-# PaddleOCR language/model routes explicitly supported by the installed
-# PP-OCRv5 model family. Multiple languages may share a script recognizer.
-# Do not map Kannada (kn) to "ka": PaddleOCR's "ka" is Georgian, not Kannada.
-# Languages without a verified route deliberately use the package fallback
-# and are marked for review; they are never silently forced through English.
-_LANGUAGE_MODELS: dict[str, tuple[str, str | None]] = {
-    "en": ("en", "PP-OCRv5"), "english": ("en", "PP-OCRv5"),
-    "pt": ("pt", "PP-OCRv5"), "portuguese": ("pt", "PP-OCRv5"),
-    "id": ("id", "PP-OCRv5"), "indonesian": ("id", "PP-OCRv5"),
-    "es": ("es", "PP-OCRv5"), "spanish": ("es", "PP-OCRv5"),
-    "th": ("th", "PP-OCRv5"), "thai": ("th", "PP-OCRv5"),
-    "ta": ("ta", "PP-OCRv5"), "tamil": ("ta", "PP-OCRv5"),
-    "te": ("te", "PP-OCRv5"), "telugu": ("te", "PP-OCRv5"),
-    "ur": ("arabic", "PP-OCRv5"), "urdu": ("arabic", "PP-OCRv5"),
-    "sd": ("arabic", "PP-OCRv5"), "sindhi": ("arabic", "PP-OCRv5"),
+# Normalize spoken-language metadata to a stable language/script hint. The
+# inference runtime intentionally uses one shared PP-OCRv6 small multilingual
+# detector/recognizer profile instead of loading a server model per language.
+# Do not map Kannada (kn) to "ka": that PaddleOCR code is Georgian.
+_LANGUAGE_HINTS: dict[str, str] = {
+    "en": "en", "english": "en",
+    "pt": "pt", "portuguese": "pt",
+    "id": "id", "indonesian": "id",
+    "es": "es", "spanish": "es",
+    "th": "th", "thai": "th",
+    "ta": "ta", "tamil": "ta",
+    "te": "te", "telugu": "te",
+    "ur": "arabic", "urdu": "arabic",
+    "sd": "arabic", "sindhi": "arabic",
     # PP-OCRv5's Devanagari recognizer is shared by the documented language
     # family below. It is an OCR model route, not a language reclassification.
-    "hi": ("hi", "PP-OCRv5"), "hindi": ("hi", "PP-OCRv5"),
-    "mr": ("hi", "PP-OCRv5"), "marathi": ("hi", "PP-OCRv5"),
-    "sa": ("hi", "PP-OCRv5"), "sanskrit": ("hi", "PP-OCRv5"),
-    "ne": ("hi", "PP-OCRv5"), "nepali": ("hi", "PP-OCRv5"),
-    "mai": ("hi", "PP-OCRv5"), "maithili": ("hi", "PP-OCRv5"),
-    "bh": ("hi", "PP-OCRv5"), "bihari": ("hi", "PP-OCRv5"),
-    "bho": ("hi", "PP-OCRv5"), "bhojpuri": ("hi", "PP-OCRv5"),
-    "mag": ("hi", "PP-OCRv5"), "magahi": ("hi", "PP-OCRv5"),
-    "ang": ("hi", "PP-OCRv5"), "angika": ("hi", "PP-OCRv5"),
-    "bgc": ("hi", "PP-OCRv5"), "haryanvi": ("hi", "PP-OCRv5"),
-    "new": ("hi", "PP-OCRv5"), "newari": ("hi", "PP-OCRv5"),
-    "gom": ("hi", "PP-OCRv5"), "konkani": ("hi", "PP-OCRv5"),
+    "hi": "hi", "hindi": "hi",
+    "mr": "hi", "marathi": "hi",
+    "sa": "hi", "sanskrit": "hi",
+    "ne": "hi", "nepali": "hi",
+    "mai": "hi", "maithili": "hi",
+    "bh": "hi", "bihari": "hi",
+    "bho": "hi", "bhojpuri": "hi",
+    "mag": "hi", "magahi": "hi",
+    "ang": "hi", "angika": "hi",
+    "bgc": "hi", "haryanvi": "hi",
+    "new": "hi", "newari": "hi",
+    "gom": "hi", "konkani": "hi",
 }
 
 
 def resolve_ocr_language(
     source_language: str | None,
 ) -> tuple[str | None, str | None, str | None]:
-    """Resolve an ASR language hint to a documented OCR model route.
+    """Normalize an ASR language hint while using one shared OCR model profile.
 
-    Spoken language and on-screen text can differ. Only use a language mapping
-    when a recognizer route is documented. Otherwise let PaddleOCR choose its
-    package default and mark the OCR result partial for human review; never
-    relabel the content as English or pretend the fallback covers that script.
+    Spoken language and on-screen text can differ. The hint is retained for
+    provenance/QA but does not cause per-language model initialization. Unknown
+    hints still use PP-OCRv6 small and are marked for human review.
     """
     if not source_language:
         return (
@@ -62,12 +60,12 @@ def resolve_ocr_language(
             "recognizer is used. Review visible text for script-specific misses.",
         )
     key = source_language.strip().casefold().replace("_", "-")
-    if key in _LANGUAGE_MODELS:
-        language, _legacy_version = _LANGUAGE_MODELS[key]
+    if key in _LANGUAGE_HINTS:
+        language = _LANGUAGE_HINTS[key]
         return language, "PP-OCRv6_small", None
     short_key = key.split("-", 1)[0]
-    if short_key in _LANGUAGE_MODELS:
-        language, _legacy_version = _LANGUAGE_MODELS[short_key]
+    if short_key in _LANGUAGE_HINTS:
+        language = _LANGUAGE_HINTS[short_key]
         return language, "PP-OCRv6_small", None
     return None, "PP-OCRv6_small", (
         f"ASR language {source_language!r} has no language-specific OCR route; "
