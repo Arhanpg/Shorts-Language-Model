@@ -30,7 +30,11 @@ from dotenv import load_dotenv
 from rich.console import Console
 from rich.table import Table
 
-from shorts_intelligence.discovery.downloader import DownloadError, download_candidate
+from shorts_intelligence.discovery.downloader import (
+    DownloadDeferredError,
+    DownloadError,
+    download_candidate,
+)
 from shorts_intelligence.discovery.models import DiscoveredCandidate
 from shorts_intelligence.fe_v4.ledger import StageLedger
 from shorts_intelligence.fe_v4.parallel import iter_parallel_results
@@ -1381,6 +1385,7 @@ class LocalFeatureRunner:
         download_finished = False
         completed_this_run = recovered
         failures = pending_failures
+        deferred_downloads = 0
         uploaded_bytes = 0
         started = time.monotonic()
 
@@ -1531,14 +1536,23 @@ class LocalFeatureRunner:
                         continue
                     item, downloaded, error = result
                     if error is not None:
-                        self.store.set_status(item, "failed", f"{type(error).__name__}: {error}")
+                        is_deferred = isinstance(error, DownloadDeferredError)
+                        state = "deferred" if is_deferred else "failed"
+                        stage = "download_deferred" if is_deferred else "download"
+                        self.store.set_status(item, state, f"{type(error).__name__}: {error}")
                         _append_jsonl(self.failed_log, {
                             "platform": item.platform, "media_id": item.media_id, "url": item.url,
-                            "stage": "download", "error": f"{type(error).__name__}: {error}",
+                            "stage": stage, "error": f"{type(error).__name__}: {error}",
                             "at": datetime.now(UTC).isoformat(),
                         })
-                        failures += 1
-                        console.print(f"[red]DOWNLOAD FAILED[/red] {item.media_id} — {error}")
+                        if is_deferred:
+                            deferred_downloads += 1
+                            console.print(
+                                f"[yellow]DOWNLOAD DEFERRED[/yellow] {item.media_id} — {error}"
+                            )
+                        else:
+                            failures += 1
+                            console.print(f"[red]DOWNLOAD FAILED[/red] {item.media_id} — {error}")
                         continue
                     media_path, download_dir = downloaded
                     self.store.set_status(item, "extracting")
@@ -1590,6 +1604,7 @@ class LocalFeatureRunner:
             "selected_this_run": len(selected),
             "completed_this_run": completed_this_run,
             "failed_or_pending_this_run": failures,
+            "download_deferred_this_run": deferred_downloads,
             "download_workers": self.download_workers,
             "feature_workers": self.feature_workers,
             "devices": self.devices,
@@ -1636,6 +1651,7 @@ class LocalFeatureRunner:
             ("Selected this run", f"{len(selected):,}"),
             ("Saved locally this run" if self.local_only else "Published this run", f"{completed_this_run:,}"),
             ("Failures/pending uploads" if not self.local_only else "Failures", f"{failures:,}"),
+            ("Deferred by source limit", f"{deferred_downloads:,}"),
             ("Elapsed", f"{elapsed/60:.1f} min"),
             ("Throughput", f"{report['videos_per_hour']:.1f} videos/hour"),
         ]:
