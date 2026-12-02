@@ -131,6 +131,39 @@ python -c "import paddle; print('Paddle:', paddle.__version__, 'CUDA:', paddle.i
 
 The first real run should start with --limit 5 or --limit 10, even though the default requested batch is 1,000. This validates the actual Windows downloader, CUDA DLL setup, ASR/OCR runtime, GitHub token and cleanup behavior. After checking those outputs, use --limit 1000.
 
+## Project-root .env configuration (recommended)
+
+Create a file named `.env` directly in the repository root, next to `pyproject.toml`:
+
+```text
+Shorts-Language-Model/
+  .env
+  .env.example
+  .gitignore
+  pyproject.toml
+  src/
+```
+
+Copy `.env.example` to `.env`, then set both token variables:
+
+```dotenv
+SHORTSLM_GITHUB_FINE_GRAINED_TOKEN=github_pat_your_fine_grained_token
+SHORTSLM_GITHUB_CLASSIC_TOKEN=ghp_your_classic_token
+```
+
+Do not add quotes unless your token itself contains spaces (normal GitHub tokens do not). Do not put spaces around `=`. Keep the values private and never commit `.env`. The repository ignores `.env` and `.env.*`; only the empty `.env.example` template is tracked.
+
+The runner loads `.env` from the current project working directory using python-dotenv. Existing process environment variables take precedence over values in the file. When no explicit token option is passed, it tries credentials in this order:
+
+1. `SHORTSLM_GITHUB_FINE_GRAINED_TOKEN`
+2. `SHORTSLM_GITHUB_CLASSIC_TOKEN`
+3. Legacy `GH_TOKEN`
+4. Legacy `GITHUB_TOKEN`
+
+It validates each token against the actual private repository and the configured branch before selecting it. The first credential that can read the repository and branch is selected; the output identifies the credential source but never displays the token. If the fine-grained token cannot see the repo, the classic token is tried automatically. If neither works, the error reports the reason for each attempt. If both environment variables contain the same token, it is tried only once.
+
+The explicit `--github-token`, `--github-token-prompt`, and `--github-token-gh-cli` modes remain exclusive overrides; they do not silently fall back to .env. Remove these options to use automatic dual-token selection.
+
 ## GitHub token and destination preflight
 
 The destination is the private repository **Arhanpg/ShortsLM-Personal-Features**. Create a fine-grained personal access token restricted to that repository with:
