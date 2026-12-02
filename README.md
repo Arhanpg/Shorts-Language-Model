@@ -163,6 +163,8 @@ Five-video smoke test:
 shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 5 --platform all --download-workers 2 --feature-workers 1 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only
 ```
 
+When upgrading a ledger that already marks pilot clips completed, add `--reprocess-completed` once to rebuild those clips with the newer feature engine. Add `--retry-failed` only when you want to retry previously failed items; omit both flags for normal future batches.
+
 After manually checking the JSON, ASR, OCR and training-view outputs, run the next 1,000 with the same command and `--limit 1000`. The local SQLite ledger skips completed IDs on subsequent runs. No GitHub token is read and no GitHub API request or push is made. Use `--output-dir` to change the destination. The MP4 scratch downloads are removed after successful extraction; generated feature artifacts and per-video manifests are retained.
 
 The local batch runner now keeps Faster-Whisper warm in one reusable worker across clips (with timeout/restart protection), shares a process-wide PaddleOCR cache across feature threads, and adds adaptive full-duration visual sampling (2-FPS target, up to 180 frames) with low-resolution optical-flow motion and frame-quality proxies. PaddleOCR inference is serialized around its shared predictor to prevent unsafe concurrent access; download, audio decode and non-OCR feature stages remain bounded and parallel. The local outputs still distinguish measured proxies from semantic labels: no person/pose detector, VLM, music-mood classifier or source-separation model is claimed by this baseline.
