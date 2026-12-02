@@ -157,7 +157,7 @@ For laptop extraction without GitHub authentication or automated publishing, use
 
 `F:\Personal features\ShortsLM-Personal-Features\personal_pilot\Local features`
 
-Five-video smoke test:
+25-video throughput test (rebuild prior completed outputs and retry failures):
 
 ```powershell
 shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only --reprocess-completed --retry-failed
