@@ -13,8 +13,12 @@ Local progress and stage checkpoints live under `<output-root>\.shortslm\`; temp
 Start with five videos:
 
 ```powershell
-shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 5 --platform all --download-workers 2 --feature-workers 1 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 5 --platform all --download-workers 2 --feature-workers 1 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only --reprocess-completed --retry-failed
 ```
+
+After inspecting the five-video outputs, run the next 1,000 with the same command and `--limit 1000`, but **omit** `--reprocess-completed` and `--retry-failed` for normal resume behavior. Completed videos are skipped, temporarily deferred YouTube URLs are selected automatically by the next run, and permanent failures require `--retry-failed`.
+
+Use `--reprocess-completed` only when you deliberately want to rebuild a previous result with a newer feature-engine version. This flag is needed for the original three-video pilot after upgrading to v4.1.5; otherwise the local SQLite ledger will correctly skip them as completed.
 
 After inspecting the quality, run the next 1,000:
 
