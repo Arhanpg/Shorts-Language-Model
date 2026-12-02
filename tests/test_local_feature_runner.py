@@ -17,6 +17,7 @@ from shorts_intelligence.fe_v4.local_runner import (
     _backup_local_output,
     _copy_local_artifacts,
     _discard_local_backup,
+    _find_project_root,
     _recover_local_output_backups,
     _resolve_github_token,
     _restore_local_output,
@@ -29,7 +30,7 @@ from shorts_intelligence.fe_v4.local_runner import (
 )
 
 
-def test_completed_items_are_reprocessed_only_with_explicit_flag():
+def test_completed_items_are_permanently_excluded_even_with_legacy_flag():
     assert not _should_process_item(
         "completed",
         retry_failed=False,
@@ -328,6 +329,18 @@ def test_local_cli_feature_commands_are_registered():
     assert "--github-token" in option_names
     assert "--github-token-prompt" in option_names
     assert "--reprocess-completed" in option_names
+    state_db_option = next(
+        parameter for parameter in run_command.params
+        if "--state-db" in getattr(parameter, "opts", [])
+    )
+    assert state_db_option.default == Path(".shortslm/local_features.sqlite3")
+
+    status_command = features_command.commands["status"]
+    status_db_option = next(
+        parameter for parameter in status_command.params
+        if "--state-db" in getattr(parameter, "opts", [])
+    )
+    assert status_db_option.default == Path(".shortslm/local_features.sqlite3")
 
     destination_command = features_command.commands["check-destination"]
     destination_options = {
@@ -817,7 +830,10 @@ def test_sqlite_claims_are_unique_across_concurrent_store_connections(tmp_path):
 
 
 def test_legacy_feature_ledger_migrates_completed_ids_once(tmp_path):
-    legacy_path = tmp_path / "features-output" / ".shortslm" / "local_features_v4_1_4.sqlite3"
+    legacy_path = (
+        tmp_path / "Personal features" / "features-output" / ".shortslm"
+        / "local_features_v4_1_4.sqlite3"
+    )
     legacy = LocalFeatureStore(legacy_path)
     item = URLItem("youtube", "AbCdEf12345", "https://www.youtube.com/shorts/AbCdEf12345")
     unfinished = URLItem("instagram", "IG000001", "https://www.instagram.com/reel/IG000001/")
@@ -881,3 +897,15 @@ def test_completed_ids_remain_excluded_after_source_inventory_changes(tmp_path):
         assert stats["completed"] == 1
     finally:
         store.close()
+
+
+
+def test_project_root_is_found_from_a_nested_working_directory(monkeypatch, tmp_path):
+    project = tmp_path / "Shorts-Language-Model"
+    nested = project / "scripts" / "local"
+    (project / "src" / "shorts_intelligence").mkdir(parents=True)
+    nested.mkdir(parents=True)
+    (project / "pyproject.toml").write_text("[project]\nname='shorts-lm'\n", encoding="utf-8")
+    monkeypatch.chdir(nested)
+
+    assert _find_project_root() == project.resolve()
