@@ -120,7 +120,7 @@ def probe_visual(
                     iterations=2, poly_n=5, poly_sigma=1.1, flags=0,
                 )
                 magnitude = cv2.magnitude(flow[..., 0], flow[..., 1])
-                motion_score = float(np.median(magnitude))
+                motion_score = float(np.mean(magnitude))
                 motion_scores.append(motion_score)
             previous_gray = gray
 
