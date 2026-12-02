@@ -970,13 +970,23 @@ def _recover_local_output_backups(output_root: Path) -> int:
             continue
         output_dir = backup_dir.with_name(name[1:-len(suffix)])
         try:
-            if output_dir.exists():
-                _remove_local_tree(backup_dir)
+            if output_dir.exists() and (output_dir / "local-run-manifest.json").is_file():
+                if not _remove_local_tree(backup_dir):
+                    console.print(
+                        f"[yellow]Could not remove previous feature backup yet:[/yellow] {backup_dir}"
+                    )
             else:
+                if output_dir.exists() and not _remove_local_tree(output_dir):
+                    console.print(
+                        f"[yellow]Could not replace partial feature output during recovery:[/yellow] {output_dir}"
+                    )
+                    continue
                 backup_dir.replace(output_dir)
                 recovered += 1
-        except OSError:
-            logger.warning("Could not recover interrupted local feature backup: %s", backup_dir)
+        except OSError as exc:
+            console.print(
+                f"[yellow]Could not recover interrupted local feature backup:[/yellow] {backup_dir} — {exc}"
+            )
     return recovered
 
 
