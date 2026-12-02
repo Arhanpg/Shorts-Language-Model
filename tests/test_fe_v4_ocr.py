@@ -83,7 +83,7 @@ def test_unknown_ocr_language_is_marked_unsupported():
     assert "no verified scene-text recognizer" in note
     assert "OCR was not run" in note
 
-def test_missing_ocr_language_uses_shared_small_multilingual_profile():
+def test_missing_ocr_language_uses_ppocrv5_multilingual_profile():
     language, version, note = ocr_module.resolve_ocr_language(None)
     assert language is None
     assert version == "PP-OCRv5_multilingual"
@@ -203,7 +203,7 @@ def test_chinese_japanese_and_korean_language_aliases_use_the_correct_recognizer
         assert "Human-review OCR spans" in note
 
 
-def test_portuguese_ocr_uses_shared_small_profile():
+def test_portuguese_ocr_uses_latin_profile():
     language, version, note = ocr_module.resolve_ocr_language("pt-BR")
     assert language == "pt"
     assert version == "PP-OCRv5_latin"
