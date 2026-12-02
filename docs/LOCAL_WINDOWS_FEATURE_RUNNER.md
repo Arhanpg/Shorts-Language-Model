@@ -22,13 +22,13 @@ After inspecting the 25-video outputs, run the next 1,000 with the same command 
 
 Do not use `--reprocess-completed` to refresh OCR or feature extraction. Completed IDs are immutable deduplication records. If a feature-engine migration requires a rebuild, use an explicit, separately managed reset/namespace procedure; never erase the production completed-ID ledger as a shortcut.
 
-Normal resume batch (after the pilot has been rebuilt and reviewed):
+Normal resume batch:
 
 ```powershell
 shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 1000 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only
 ```
 
-Use `--output-dir "F:\\somewhere\\else"` to override the default output root. Check progress with `shorts-lm features status --state-db "F:\\Personal features\\ShortsLM-Personal-Features\\personal_pilot\\Local features\\.shortslm\\local_features_v4_1_4.sqlite3"`.
+Use `--output-dir "F:\\somewhere\\else"` to override the default output root. Check progress with `shorts-lm features status`.
 
 **Rights and training:** public accessibility does not grant permission to download, retain, redistribute, or use media for model training. The runner records rights as not assessed unless supported metadata says otherwise. Training views remain ineligible until permission and human-review gates are satisfied. Follow applicable platform terms, creator permissions, and local law.
 
@@ -86,7 +86,7 @@ Update the installed inference packages after merging the PR:
 python -m pip install --upgrade "paddleocr>=3.7,<4" "onnxruntime>=1.20,<2" "yt-dlp[default]>=2026.11.23"
 ```
 
-For your interrupted 25-video batch, use `--reprocess-completed` once to regenerate completed videos with the new OCR profile and `--retry-failed` to retry prior failures. The backup/restore mechanism preserves existing outputs if reprocessing fails. After this batch is reviewed, omit both flags for normal resume runs.
+Do not use `--reprocess-completed`: this flag is now deprecated and ignored so completed URLs cannot repeat. The project-local ledger migrates completed IDs from the legacy F: database when present, and completed IDs remain excluded even if their feature folders or source URL files are deleted. Use `--retry-failed` only when you intend to retry prior permanent failures. Deferred YouTube IDs are selected automatically by the next normal run.
 
 ## Input files
 
@@ -160,7 +160,7 @@ Defaults:
 
 The bounded producer/consumer queue prevents the whole 300k URL inventory or hundreds of MP4s being queued in RAM/disk at once. Downloads continue while the two feature workers process other clips.
 
-ASR and OCR CUDA availability are detected independently. With --device auto --ocr-device auto, ASR uses CUDA when CTranslate2 reports a working CUDA device. When ASR uses CUDA, OCR defaults to CPU to avoid competing large model allocations on the RTX 3050's 4 GB VRAM. If you explicitly want OCR on CUDA instead, use --device cpu --ocr-device cuda. Runtime diagnostics print the actual selected devices; a working NVIDIA display driver alone is not treated as proof that either inference library can use CUDA.
+ASR and OCR CUDA availability are detected independently. For Faster-Whisper, `--device auto` checks the CTranslate2 device count and the runtime libraries required by the installed CTranslate2 build before selecting CUDA. On Windows, the current Faster-Whisper GPU requirements include CUDA 12 cuBLAS and cuDNN 9. Your uploaded terminal log showed `cublas64_12.dll` missing; the old detector reported a CUDA device but did not verify these DLLs, so the worker retried CUDA and fell back to CPU. The updated startup probe selects CPU deliberately and reports the missing library instead of repeating failed GPU initialization. With a usable ASR CUDA runtime, OCR defaults to CPU on the shared RTX 3050 4 GB GPU. The OCR ONNX setting is corrected to numeric value `99` (`ORT_ENABLE_ALL`) rather than the string that caused all OCR stages in your v4.2.0 pilot to fail.
 
 The v4.2.0 feature engine retains the 12-frame OCR evidence limit, ASR, audio analysis and full-duration visual sampling. It changes the CPU OCR model/runtime profile and safe process ownership; it does not claim Pose, VLM, music mood or source separation outputs that are not configured.
 
