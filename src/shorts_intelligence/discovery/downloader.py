@@ -164,6 +164,13 @@ def _write_metadata(candidate: DiscoveredCandidate, path: Path) -> None:
     temporary.replace(metadata_path)
 
 
+def _configure_ytdlp_js_runtime(options: dict[str, Any]) -> None:
+    """Use the recommended Deno runtime when installed; never force an unknown Node."""
+    deno_runtime = shutil.which("deno")
+    if deno_runtime:
+        options["js_runtimes"] = {"deno": {"path": deno_runtime}}
+
+
 def _download_with_ytdlp(candidate: DiscoveredCandidate, output_dir: Path) -> Path:
     try:
         from yt_dlp import YoutubeDL
@@ -189,12 +196,8 @@ def _download_with_ytdlp(candidate: DiscoveredCandidate, output_dir: Path) -> Pa
         # previous random 5-10 second delay before every media download.
         options["sleep_requests"] = 0.5
 
-    # yt-dlp enables Deno by default. If a supported Deno runtime is explicitly
-    # present, pin it rather than forcing an arbitrary Node version. This avoids
-    # the user's observed Node n-challenge runtime incompatibility.
-    deno_runtime = shutil.which("deno")
-    if deno_runtime:
-        options["js_runtimes"] = {"deno": {"path": deno_runtime}}
+    # Deno is yt-dlp's recommended EJS runtime and is enabled by default.
+    _configure_ytdlp_js_runtime(options)
 
     try:
         download_guard = (
