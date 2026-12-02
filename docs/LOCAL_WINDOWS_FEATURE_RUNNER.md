@@ -10,13 +10,13 @@ Each processed item is stored under `<output-root>\<youtube|instagram>\<media-id
 
 Local progress and stage checkpoints live under `<output-root>\.shortslm\`; temporary downloads and scratch files live under `<output-root>\.work\`. A URL is marked completed only after its durable output and manifest are written. Completed feature folders are never deleted by local-mode cleanup. Re-running with the same output root skips completed platform/media IDs and advances to the next uncompleted URLs. Temporary downloaded MP4s are deleted after successful extraction; source URL lists are never modified.
 
-Start with five videos:
+Start with the interrupted 25-video batch:
 
 ```powershell
 shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only --reprocess-completed --retry-failed
 ```
 
-After inspecting the five-video outputs, run the next 1,000 with the same command and `--limit 1000`, but **omit** `--reprocess-completed` and `--retry-failed` for normal resume behavior. Completed videos are skipped, temporarily deferred YouTube URLs are selected automatically by the next run, and permanent failures require `--retry-failed`.
+After inspecting the 25-video outputs, run the next 1,000 with the same command and `--limit 1000`, but **omit** `--reprocess-completed` and `--retry-failed` for normal resume behavior. Completed videos are skipped, temporarily deferred YouTube URLs are selected automatically by the next run, and permanent failures require `--retry-failed`.
 
 Use `--reprocess-completed` only when you deliberately want to rebuild previous results with a newer feature-engine version. The first v4.2.0 run uses this flag to regenerate the earlier pilot with the faster OCR profile; otherwise the local SQLite ledger correctly skips completed videos. Existing per-video output folders are backed up during a replacement attempt, restored if download/extraction fails, and discarded only after the new local manifest is committed.
 
@@ -32,7 +32,7 @@ Use `--output-dir "F:\\somewhere\\else"` to override the default output root. Ch
 
 ---
 
-# Local Windows ShortsLM Feature Extraction (v4.1.4)
+# Local Windows ShortsLM Feature Extraction (v4.2.0)
 
 This is the native Windows CLI runner for the discovered YouTube Shorts and Instagram Reels URL lists. It does not use Google Colab.
 
@@ -104,7 +104,7 @@ The default scheduler interleaves Instagram and YouTube in stable round-robin or
 For each selected video, the runner:
 
 1. Downloads it into a unique temporary folder under .shortslm/local_feature_work_v4_1_4/downloads.
-2. Runs the v4.1.3 feature engine (FFprobe, visual sampling/proxies, audio features, Faster-Whisper ASR, PaddleOCR text spans and QA, events, SFDL and optional Tier-A Parquet), then preserves downloader-supplied source metadata and creates an unlabeled VLM annotation template (local runner revision v4.1.4).
+2. Runs the v4.2.0 feature engine (FFprobe, full-duration visual sampling/proxies, audio features, Faster-Whisper ASR, cached PP-OCRv6 small text spans and QA, events, SFDL and optional Tier-A Parquet), then preserves downloader-supplied source metadata and creates an unlabeled VLM annotation template.
 3. Deletes the local media download after feature extraction is complete.
 4. Builds task-specific JSONL views for general-LM corpus curation, ASR segments, and VLM evidence, plus a training manifest. These are schema-ready views, not automatically approved training examples.
 5. Publishes that video's artifacts together in one Git tree/commit update to the private repository: **Arhanpg/ShortsLM-Personal-Features**.
@@ -160,7 +160,7 @@ The bounded producer/consumer queue prevents the whole 300k URL inventory or hun
 
 ASR and OCR CUDA availability are detected independently. With --device auto --ocr-device auto, ASR uses CUDA when CTranslate2 reports a working CUDA device. When ASR uses CUDA, OCR defaults to CPU to avoid competing large model allocations on the RTX 3050's 4 GB VRAM. If you explicitly want OCR on CUDA instead, use --device cpu --ocr-device cuda. Runtime diagnostics print the actual selected devices; a working NVIDIA display driver alone is not treated as proof that either inference library can use CUDA.
 
-The v4.1.3 feature engine retains the configured feature extraction path. This runner does not lower OCR sample count or disable ASR/audio analysis to improve throughput. It does not claim Pose, VLM, music mood or source separation outputs that are not configured in v4.1.3.
+The v4.2.0 feature engine retains the 12-frame OCR evidence limit, ASR, audio analysis and full-duration visual sampling. It changes the CPU OCR model/runtime profile and safe process ownership; it does not claim Pose, VLM, music mood or source separation outputs that are not configured.
 
 The `*.vlm-annotation.json` file is deliberately **UNLABELED**. It links hook-window, transcript, OCR, and visual-event evidence and defines targets for hook mechanisms, script/delivery, setup/escalation/payoff/CTA, visual storytelling, and engagement hypotheses. It does not assert a causal explanation for why a Reel received views. Baseline frame images are not exported, so this template is not yet VLM-training-ready. A later visual-asset-pack stage must retain selected frames in a suitable object store and add human-reviewed labels plus explicit model-training permission before fine-tuning.
 
