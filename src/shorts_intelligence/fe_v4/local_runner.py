@@ -2185,7 +2185,7 @@ class LocalFeatureRunner:
                 "asr_timeout_seconds": self.asr_timeout_seconds,
                 "asr_device_reason": self.devices.get("asr_device_reason"),
                 "asr_model": self.asr_model,
-                "ocr_cache": "process_wide_ppocrv6_small_onnxruntime",
+                "ocr_cache": "process_wide_ppocrv6_small_detector_ppocrv5_script_recognizers_onnxruntime",
                 "ocr_engine": "onnxruntime",
                 "ocr_cpu_threads": "adaptive-4-to-6",
                 "ocr_inter_op_threads": 1,
