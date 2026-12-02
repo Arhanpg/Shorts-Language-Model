@@ -88,8 +88,8 @@ def test_missing_ocr_language_uses_shared_small_multilingual_profile():
     assert language is None
     assert version == "PP-OCRv6_small"
     assert "language unavailable" in note
-    assert "shared PP-OCRv6 small multilingual recognizer" in note
-    assert "Review visible text" in note
+    assert "PP-OCRv6 small covers English" in note
+    assert "review visible text manually" in note
 
 
 
@@ -105,7 +105,8 @@ def test_thai_locale_ocr_language_uses_thai_specific_profile():
     language, version, note = ocr_module.resolve_ocr_language("th-TH")
     assert language == "th"
     assert version == "PP-OCRv5_thai"
-    assert note is None
+    assert note is not None
+    assert "Human-review OCR spans" in note
 
 def test_ocr_sampler_uses_ffmpeg_when_opencv_cannot_decode(monkeypatch, tmp_path):
     from types import SimpleNamespace
@@ -186,8 +187,25 @@ def test_unsupported_script_skips_frame_sampling_and_ocr_inference(
     assert "no verified scene-text recognizer" in result["note"]
 
 
+def test_chinese_japanese_and_korean_language_aliases_use_the_correct_recognizers():
+    expected = {
+        "Chinese": ("ch", "PP-OCRv6_small"),
+        "zh-CN": ("ch", "PP-OCRv6_small"),
+        "Traditional Chinese": ("chinese_cht", "PP-OCRv6_small"),
+        "Japanese": ("japan", "PP-OCRv6_small"),
+        "ja": ("japan", "PP-OCRv6_small"),
+        "Korean": ("ko", "PP-OCRv3_korean"),
+    }
+    for source_language, expected_route in expected.items():
+        language, version, note = ocr_module.resolve_ocr_language(source_language)
+        assert (language, version) == expected_route
+        assert note is not None
+        assert "Human-review OCR spans" in note
+
+
 def test_portuguese_ocr_uses_shared_small_profile():
     language, version, note = ocr_module.resolve_ocr_language("pt-BR")
     assert language == "pt"
     assert version == "PP-OCRv6_small"
-    assert note is None
+    assert note is not None
+    assert "Human-review OCR spans" in note
