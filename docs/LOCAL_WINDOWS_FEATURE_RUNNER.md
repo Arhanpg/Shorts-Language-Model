@@ -18,7 +18,7 @@ shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\dis
 
 After inspecting the five-video outputs, run the next 1,000 with the same command and `--limit 1000`, but **omit** `--reprocess-completed` and `--retry-failed` for normal resume behavior. Completed videos are skipped, temporarily deferred YouTube URLs are selected automatically by the next run, and permanent failures require `--retry-failed`.
 
-Use `--reprocess-completed` only when you deliberately want to rebuild a previous result with a newer feature-engine version. This flag is needed for the original three-video pilot after upgrading to v4.1.5; otherwise the local SQLite ledger will correctly skip them as completed.
+Use `--reprocess-completed` only when you deliberately want to rebuild a previous result with a newer feature-engine version. This flag is needed for the original three-video pilot after upgrading to v4.1.5; otherwise the local SQLite ledger will correctly skip them as completed. Existing per-video output folders are backed up during a replacement attempt, restored if download/extraction fails, and discarded only after the new local manifest is committed.
 
 Normal resume batch (after the pilot has been rebuilt and reviewed):
 
