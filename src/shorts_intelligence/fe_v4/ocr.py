@@ -57,21 +57,21 @@ def resolve_ocr_language(
     if not source_language:
         return (
             None,
-            None,
-            "ASR language unavailable; PaddleOCR package default used. "
-            "This is not a multilingual-coverage guarantee; review visible text.",
+            "PP-OCRv6_small",
+            "ASR language unavailable; the shared PP-OCRv6 small multilingual "
+            "recognizer is used. Review visible text for script-specific misses.",
         )
     key = source_language.strip().casefold().replace("_", "-")
     if key in _LANGUAGE_MODELS:
-        language, version = _LANGUAGE_MODELS[key]
-        return language, version, None
+        language, _legacy_version = _LANGUAGE_MODELS[key]
+        return language, "PP-OCRv6_small", None
     short_key = key.split("-", 1)[0]
     if short_key in _LANGUAGE_MODELS:
-        language, version = _LANGUAGE_MODELS[short_key]
-        return language, version, None
-    return None, None, (
-        f"ASR language {source_language!r} has no verified PaddleOCR model mapping; "
-        "PaddleOCR package default used instead of forcing English. "
+        language, _legacy_version = _LANGUAGE_MODELS[short_key]
+        return language, "PP-OCRv6_small", None
+    return None, "PP-OCRv6_small", (
+        f"ASR language {source_language!r} has no language-specific OCR route; "
+        "the shared PP-OCRv6 small multilingual recognizer is used. "
         "Visible-text script coverage is not guaranteed; human review is recommended."
     )
 
