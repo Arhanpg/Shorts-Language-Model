@@ -278,7 +278,7 @@ def extract_v4(
         stage_revision = {
             "visual_probe": "4.1.5",
             "asr": "4.1.6",
-            "ocr": "4.2.0",
+            "ocr": "4.2.1",
         }.get(name, "4.1.3")
         key, _ = ledger.key(digest, name, stage_revision, config)
         cached = ledger.reusable(digest, name, stage_revision, config)
@@ -441,10 +441,11 @@ def extract_v4(
         "provider": "paddleocr-3-process-cache",
         "model_profile": "PP-OCRv6_small_det+PP-OCRv6_small_rec",
         "engine": "onnxruntime-cpu",
-        "engine_config": "sequential-cpu-execution",
+        "engine_config": "sequential-cpu-execution-graph-optimization-99",
+        "graph_optimization_level": 99,
         "cpu_threads": "adaptive-4-to-6",
         "recognition_batch_size": 8,
-        "revision": "4.2.0",
+        "revision": "4.2.1",
     }
     ocr = run_optional_stage(
         "ocr",
