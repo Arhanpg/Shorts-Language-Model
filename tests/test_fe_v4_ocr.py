@@ -166,16 +166,14 @@ def test_supported_indian_languages_get_explicit_recognizers_and_others_are_bloc
         assert "OCR was not run" in note
 
 
-def test_unsupported_script_skips_ocr_inference_and_is_not_a_zero_text_success(
+def test_unsupported_script_skips_frame_sampling_and_ocr_inference(
     monkeypatch, tmp_path
 ):
-    capture = FakeCapture("sample.mp4")
-    monkeypatch.setattr(ocr_module.cv2, "VideoCapture", lambda _path: capture)
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("Unsupported scripts must be gated before image decoding.")
 
-    def forbidden_run_ocr(*_args, **_kwargs):
-        raise AssertionError("Unsupported script must not use a different recognizer.")
-
-    monkeypatch.setattr(ocr_module, "run_ocr", forbidden_run_ocr)
+    monkeypatch.setattr(ocr_module, "_sample_frames", forbidden)
+    monkeypatch.setattr(ocr_module, "run_ocr", forbidden)
     result = ocr_module.extract_ocr_features(
         tmp_path / "sample.mp4", 8.0, max_frames=4, source_language="Gujarati"
     )
@@ -183,6 +181,7 @@ def test_unsupported_script_skips_ocr_inference_and_is_not_a_zero_text_success(
     assert result["status"] == "unavailable"
     assert result["engine"] == "not-run-unsupported-language"
     assert result["ocr_version"] == "UNSUPPORTED"
+    assert result["sampled_frame_count"] == 0
     assert result["spans"] == []
     assert "no verified scene-text recognizer" in result["note"]
 
