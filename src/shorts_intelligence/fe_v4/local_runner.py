@@ -307,6 +307,60 @@ class LocalFeatureStore:
             source.close()
         return migrated
 
+    def seed_local_manifests(self, output_root: Path) -> int:
+        """Recover completed local jobs from valid manifests when an old SQLite file is gone."""
+        root = output_root.expanduser().resolve()
+        marker = f"local_manifest_scan:{root}"
+        if self.get_meta(marker) == "complete":
+            return 0
+        seeded = 0
+        for manifest_path in root.glob("*/*/local-run-manifest.json"):
+            try:
+                payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if (
+                not isinstance(payload, dict)
+                or payload.get("schema_version") != "shortslm.local-feature-manifest.v1"
+            ):
+                continue
+            platform = str(payload.get("platform") or "")
+            media_id = str(payload.get("media_id") or "")
+            canonical_url = str(payload.get("canonical_url") or "")
+            if (
+                platform not in {"youtube", "instagram"}
+                or not media_id
+                or manifest_path.parent.name != media_id
+                or manifest_path.parent.parent.name != platform
+                or not canonical_url
+            ):
+                continue
+            now = datetime.now(UTC).isoformat()
+            with self._lock, self._db:
+                self._db.execute(
+                    """INSERT INTO feature_jobs(
+                        platform,media_id,canonical_url,status,attempts,
+                        local_output_dir,created_at,updated_at,completed_at
+                    ) VALUES(?,?,?,'completed',0,?,?,?,?)
+                    ON CONFLICT(platform,media_id) DO UPDATE SET
+                        canonical_url=excluded.canonical_url,
+                        status='completed',
+                        local_output_dir=excluded.local_output_dir,
+                        files_json=NULL,
+                        last_error=NULL,
+                        updated_at=excluded.updated_at,
+                        completed_at=COALESCE(feature_jobs.completed_at,excluded.completed_at),
+                        lease_owner=NULL,
+                        lease_expires_at=NULL""",
+                    (
+                        platform, media_id, canonical_url,
+                        str(manifest_path.parent.resolve()), now, now, now,
+                    ),
+                )
+            seeded += 1
+        self.set_meta(marker, "complete")
+        return seeded
+
     def claim_batch(
         self,
         inventory: list[URLItem],
@@ -1377,6 +1431,7 @@ class LocalFeatureRunner:
         self.store = LocalFeatureStore(self.state_db)
         self.lease_owner = uuid.uuid4().hex
         self.legacy_rows_migrated = 0
+        self.seeded_local_manifests = 0
         if self.local_only:
             legacy_candidates = [
                 self.output_dir / ".shortslm" / "local_features_v4_1_4.sqlite3",
@@ -1385,6 +1440,7 @@ class LocalFeatureRunner:
             for legacy_path in legacy_candidates:
                 if legacy_path.resolve() != self.state_db and legacy_path.is_file():
                     self.legacy_rows_migrated += self.store.import_legacy_database(legacy_path)
+            self.seeded_local_manifests = self.store.seed_local_manifests(self.output_dir)
         self.gpu_semaphore = Semaphore(1)
         self.ledger = StageLedger(self.state_root / "fe_v4_stage_ledger.sqlite3")
 
@@ -2104,6 +2160,7 @@ class LocalFeatureRunner:
             "legacy_reprocess_flag_ignored": self.reprocess_completed,
             "rebuild_completed_mode": self.rebuild_completed,
             "legacy_rows_migrated": self.legacy_rows_migrated,
+            "existing_output_manifests_seeded": self.seeded_local_manifests,
             "destination_repo": self.publisher.repository if self.publisher else None,
             "destination_branch": self.publisher.branch if self.publisher else None,
             "destination_prefix": self.destination_prefix if self.publisher else None,
@@ -2118,6 +2175,7 @@ class LocalFeatureRunner:
             "devices": self.devices,
             "state_migration": {
                 "legacy_rows_migrated": self.legacy_rows_migrated,
+                "existing_output_manifests_seeded": self.seeded_local_manifests,
                 "completed_ids_immutable": True,
                 "atomic_claim_leases_seconds": 120,
             },
