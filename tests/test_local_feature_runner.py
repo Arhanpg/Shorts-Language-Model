@@ -43,6 +43,13 @@ def test_completed_items_are_permanently_excluded_even_with_legacy_flag():
         reprocess_completed=True,
         pending_publish=False,
     )
+    assert _should_process_item(
+        "completed",
+        retry_failed=False,
+        reprocess_completed=False,
+        pending_publish=False,
+        rebuild_completed=True,
+    )
     assert not _should_process_item(
         "pending_publish",
         retry_failed=True,
@@ -329,6 +336,7 @@ def test_local_cli_feature_commands_are_registered():
     assert "--github-token" in option_names
     assert "--github-token-prompt" in option_names
     assert "--reprocess-completed" in option_names
+    assert "--rebuild-completed" in option_names
     state_db_option = next(
         parameter for parameter in run_command.params
         if "--state-db" in getattr(parameter, "opts", [])
@@ -792,6 +800,16 @@ def test_sqlite_claims_are_atomic_and_completed_ids_never_repeat(tmp_path):
         assert first[0].key not in {item.key for item in third}
         assert third_stats["completed"] == 1
         assert len(third) == 3
+
+        rebuilt, rebuild_stats = store_a.claim_batch(
+            [first[0]],
+            limit=1,
+            lease_owner="rebuild",
+            retry_failed=False,
+            rebuild_completed=True,
+        )
+        assert [item.media_id for item in rebuilt] == ["VideoID000000"]
+        assert rebuild_stats["claimed"] == 1
     finally:
         store_a.close()
         store_b.close()
@@ -909,3 +927,64 @@ def test_project_root_is_found_from_a_nested_working_directory(monkeypatch, tmp_
     monkeypatch.chdir(nested)
 
     assert _find_project_root() == project.resolve()
+
+
+
+def test_rebuild_completed_selects_only_completed_ids_and_never_new_urls(tmp_path):
+    store = LocalFeatureStore(tmp_path / "state.sqlite3")
+    completed = URLItem("youtube", "AbCdEf12345", "https://www.youtube.com/shorts/AbCdEf12345")
+    unseen = URLItem("youtube", "ZyXwVu98765", "https://www.youtube.com/shorts/ZyXwVu98765")
+    try:
+        claimed, _ = store.claim_batch(
+            [completed], limit=1, lease_owner="first", retry_failed=False
+        )
+        assert claimed == [completed]
+        store.mark_local_completed(completed, tmp_path / "out" / completed.media_id)
+
+        rebuilt, stats = store.claim_batch(
+            [completed, unseen],
+            limit=10,
+            lease_owner="rebuild",
+            retry_failed=False,
+            rebuild_completed=True,
+        )
+        assert rebuilt == [completed]
+        assert stats["claimed"] == 1
+        assert store.states()[unseen.key] if unseen.key in store.states() else None is None
+        assert store.states()[completed.key] == "queued"
+    finally:
+        store.close()
+
+
+def test_failed_completed_rebuild_restores_previous_bundle_and_completion_state(tmp_path):
+    runner = local_runner.LocalFeatureRunner.__new__(local_runner.LocalFeatureRunner)
+    runner.local_only = True
+    runner.output_dir = tmp_path / "features"
+    runner._reprocess_backups = {}
+    runner.store = LocalFeatureStore(tmp_path / "state.sqlite3")
+    item = URLItem("instagram", "IG000001", "https://www.instagram.com/reel/IG000001/")
+    output_dir = runner.output_dir / item.platform / item.media_id
+    output_dir.mkdir(parents=True)
+    (output_dir / "local-run-manifest.json").write_text(
+        '{"schema_version":"shortslm.local-feature-manifest.v1"}',
+        encoding="utf-8",
+    )
+    runner.store.queue(item)
+    runner.store.mark_local_completed(item, output_dir)
+    original = output_dir / "local-run-manifest.json"
+
+    try:
+        runner._backup_existing_output(item)
+        assert not output_dir.exists()
+        assert (output_dir.parent / ".IG000001.reprocess-backup").exists()
+
+        output_dir.mkdir(parents=True)
+        (output_dir / "partial.txt").write_text("incomplete", encoding="utf-8")
+        runner.store.set_status(item, "failed", "simulated rebuild failure")
+        runner._restore_existing_output(item)
+
+        assert original.is_file()
+        assert not (output_dir / "partial.txt").exists()
+        assert runner.store.states()[item.key] == "completed"
+    finally:
+        runner.close()
