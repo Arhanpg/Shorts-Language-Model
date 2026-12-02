@@ -1,9 +1,11 @@
 """Timestamped multilingual ASR with zero-segment retry and decoding diagnostics."""
 from __future__ import annotations
 
+import atexit
 import contextlib
 import logging
 import multiprocessing
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -258,13 +260,363 @@ def _stop_transcription_worker(process: Any) -> None:
         pass
 
 
+def _persistent_transcription_worker(connection: Any) -> None:
+    """Own one warm ASR model and serve one serialized request at a time."""
+    adapter = None
+    adapter_key: tuple[Any, ...] | None = None
+    direct_engine = None
+    direct_key: tuple[Any, ...] | None = None
+
+    def close_adapter() -> None:
+        nonlocal adapter, adapter_key
+        if adapter is not None:
+            close = getattr(adapter, "close", None)
+            if callable(close):
+                with contextlib.suppress(Exception):
+                    close()
+        adapter = None
+        adapter_key = None
+
+    def close_direct() -> None:
+        nonlocal direct_engine, direct_key
+        direct_engine = None
+        direct_key = None
+
+    try:
+        while True:
+            try:
+                request = connection.recv()
+            except (EOFError, OSError):
+                break
+            if not isinstance(request, dict):
+                continue
+            if request.get("command") == "close":
+                break
+            try:
+                audio_path = Path(request["audio_path"])
+                model_name = str(request.get("model_name") or "small")
+                language = request.get("language")
+                device = str(request.get("device") or "cpu")
+                compute_type = str(request.get("compute_type") or "int8")
+                cpu_threads = request.get("cpu_threads")
+                key = (model_name, language, device, compute_type)
+                if adapter is None or adapter_key != key:
+                    close_adapter()
+                    try:
+                        from vidtrace.audio.transcription import WhisperTranscriber
+                        from vidtrace.models.config import VidTraceConfig
+
+                        adapter = WhisperTranscriber(
+                            VidTraceConfig(whisper_model=model_name, language=language),
+                            prefer_gpu=device in {"cuda", "auto"},
+                            compute_type=compute_type,
+                        )
+                        adapter_key = key
+                    except ImportError:
+                        adapter = None
+
+                if adapter is not None:
+                    raw, metadata = adapter.transcribe(audio_path)
+                    detected = metadata.get("language") or language
+                    probability = metadata.get("language_probability")
+                    converted = _convert_segments(raw, detected, probability)
+                    retry_used = False
+                    if not converted and getattr(adapter, "model", None) is not None:
+                        iterator, info = adapter.model.transcribe(
+                            str(audio_path),
+                            language=language,
+                            task="transcribe",
+                            beam_size=3,
+                            vad_filter=False,
+                            word_timestamps=True,
+                            condition_on_previous_text=False,
+                            temperature=0.0,
+                        )
+                        raw_retry = list(iterator)
+                        detected = getattr(info, "language", None) or detected
+                        probability = getattr(info, "language_probability", None)
+                        converted = _convert_segments(
+                            raw_retry, detected, probability, vad_retry_used=True
+                        )
+                        retry_used = True
+                    engine_name = (
+                        f"vidtrace-faster-whisper-{metadata.get('device', 'unknown')}-"
+                        f"{metadata.get('compute_type', 'unknown')}"
+                    )
+                    if retry_used:
+                        engine_name += "-vad-disabled-retry"
+                    if retry_used and not converted:
+                        engine_name += "-empty"
+                else:
+                    # Standalone faster-whisper fallback is also kept warm.
+                    try:
+                        from faster_whisper import WhisperModel
+                    except ImportError as exc:
+                        raise ASRError(
+                            "Neither VidTrace nor faster-whisper is installed."
+                        ) from exc
+                    direct_key_candidate = (model_name, device, compute_type, cpu_threads)
+                    if direct_engine is None or direct_key != direct_key_candidate:
+                        close_direct()
+                        actual_device = "cuda" if device in {"cuda", "auto"} else "cpu"
+                        actual_compute = compute_type if actual_device == "cuda" else "int8"
+                        options: dict[str, Any] = {
+                            "device": actual_device,
+                            "compute_type": actual_compute,
+                        }
+                        if cpu_threads is not None and actual_device == "cpu":
+                            options.update({
+                                "cpu_threads": max(1, int(cpu_threads)),
+                                "num_workers": 1,
+                            })
+                        try:
+                            direct_engine = WhisperModel(model_name, **options)
+                        except Exception:
+                            if actual_device != "cuda":
+                                raise
+                            actual_device, actual_compute = "cpu-fallback", "int8"
+                            options = {"device": "cpu", "compute_type": "int8"}
+                            if cpu_threads is not None:
+                                options.update({
+                                    "cpu_threads": max(1, int(cpu_threads)),
+                                    "num_workers": 1,
+                                })
+                            direct_engine = WhisperModel(model_name, **options)
+                        direct_key = direct_key_candidate
+                    def run_direct(vad_filter: bool):
+                        iterator, info = direct_engine.transcribe(
+                            str(audio_path),
+                            language=language,
+                            task="transcribe",
+                            beam_size=3,
+                            vad_filter=vad_filter,
+                            word_timestamps=True,
+                            condition_on_previous_text=False,
+                            temperature=0.0,
+                        )
+                        return list(iterator), info
+                    raw, info = run_direct(True)
+                    retry_used = False
+                    if not raw:
+                        raw, info = run_direct(False)
+                        retry_used = True
+                    detected = getattr(info, "language", None) or language
+                    probability = getattr(info, "language_probability", None)
+                    converted = _convert_segments(
+                        raw, detected, probability, vad_retry_used=retry_used
+                    )
+                    actual_device = "cuda" if device in {"cuda", "auto"} else "cpu"
+                    engine_name = f"faster-whisper-{actual_device}"
+                    if retry_used:
+                        engine_name += "-vad-disabled-retry"
+                    if retry_used and not converted:
+                        engine_name += "-empty"
+
+                connection.send({
+                    "ok": True,
+                    "segments": [segment.model_dump(mode="json") for segment in converted],
+                    "engine": engine_name,
+                    "language": detected,
+                })
+            except BaseException as exc:
+                with contextlib.suppress(BrokenPipeError, EOFError, OSError):
+                    connection.send({
+                        "ok": False,
+                        "error": f"{type(exc).__name__}: {exc}",
+                    })
+    finally:
+        close_adapter()
+        close_direct()
+        with contextlib.suppress(OSError):
+            connection.close()
+
+
+class _PersistentASRClient:
+    """Single warm child process; timeout kills it and the next clip restarts it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._process: Any | None = None
+        self._connection: Any | None = None
+
+    def _start(self) -> None:
+        context = multiprocessing.get_context("spawn")
+        parent, child = context.Pipe(duplex=True)
+        process = context.Process(
+            target=_persistent_transcription_worker,
+            args=(child,),
+            name="shortslm-asr-persistent-worker",
+            daemon=True,
+        )
+        try:
+            process.start()
+        except Exception:
+            parent.close()
+            child.close()
+            raise
+        child.close()
+        self._process = process
+        self._connection = parent
+
+    def _stop(self, graceful: bool = False) -> None:
+        process, connection = self._process, self._connection
+        self._process = None
+        self._connection = None
+        if connection is not None:
+            if graceful and process is not None and process.is_alive():
+                with contextlib.suppress(BrokenPipeError, EOFError, OSError):
+                    connection.send({"command": "close"})
+                with contextlib.suppress(Exception):
+                    if connection.poll(2.0):
+                        connection.recv()
+                if process.is_alive():
+                    process.join(timeout=2)
+            with contextlib.suppress(OSError):
+                connection.close()
+        if process is not None:
+            _stop_transcription_worker(process)
+            with contextlib.suppress(Exception):
+                process.close()
+
+    def transcribe(
+        self,
+        audio_path: Path,
+        *,
+        model_name: str,
+        language: str | None,
+        device: str,
+        compute_type: str,
+        timeout_seconds: float,
+        heartbeat_seconds: float,
+        cpu_threads: int | None,
+    ) -> tuple[list[TranscriptSegment], str, str | None]:
+        path = Path(audio_path).expanduser().resolve(strict=True)
+        started = time.monotonic()
+        deadline = started + float(timeout_seconds)
+        with self._lock:
+            if self._process is None or not self._process.is_alive():
+                self._stop()
+                try:
+                    self._start()
+                except Exception as exc:
+                    raise ASRError(
+                        f"Could not start persistent ASR worker: {type(exc).__name__}: {exc}"
+                    ) from exc
+            assert self._connection is not None
+            try:
+                self._connection.send({
+                    "audio_path": str(path),
+                    "model_name": model_name,
+                    "language": language,
+                    "device": device,
+                    "compute_type": compute_type,
+                    "cpu_threads": cpu_threads,
+                })
+                next_heartbeat = started + max(1.0, heartbeat_seconds)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        elapsed = time.monotonic() - started
+                        self._stop()
+                        raise ASRError(
+                            f"Persistent ASR timed out after {elapsed:.1f}s; "
+                            "the worker was terminated and will be rebuilt for the next clip."
+                        )
+                    if self._connection.poll(min(0.5, remaining)):
+                        result = self._connection.recv()
+                        break
+                    if self._process is None or not self._process.is_alive():
+                        raise ASRError(
+                            f"Persistent ASR worker exited without a result "
+                            f"(exit code {self._process.exitcode if self._process else 'unknown'})."
+                        )
+                    now = time.monotonic()
+                    if heartbeat_seconds > 0 and now >= next_heartbeat:
+                        logger.info(
+                            "Persistent ASR still running | file=%s | elapsed=%.0fs",
+                            path.name, now - started,
+                        )
+                        next_heartbeat = now + heartbeat_seconds
+                if not isinstance(result, dict) or not result.get("ok"):
+                    detail = result.get("error", "unknown worker error") if isinstance(result, dict) else "invalid worker response"
+                    raise ASRError(f"Persistent ASR worker failed: {detail}")
+                segments = [
+                    TranscriptSegment.model_validate(item)
+                    for item in result.get("segments", [])
+                ]
+                return segments, str(result.get("engine") or "unknown"), result.get("language")
+            except (BrokenPipeError, EOFError, OSError) as exc:
+                self._stop()
+                raise ASRError(f"Persistent ASR worker communication failed: {exc}") from exc
+
+    def close(self) -> None:
+        with self._lock:
+            self._stop(graceful=True)
+
+
+_PERSISTENT_ASR_CLIENT: _PersistentASRClient | None = None
+_PERSISTENT_ASR_CLIENT_LOCK = threading.Lock()
+
+
+def shutdown_persistent_asr_worker() -> None:
+    """Gracefully release the warm ASR child and its GPU allocations."""
+    global _PERSISTENT_ASR_CLIENT
+    with _PERSISTENT_ASR_CLIENT_LOCK:
+        client = _PERSISTENT_ASR_CLIENT
+        _PERSISTENT_ASR_CLIENT = None
+    if client is not None:
+        client.close()
+
+
+def _persistent_transcribe_audio(
+    audio_path: Path,
+    model_name: str,
+    language: str | None,
+    device: str,
+    compute_type: str,
+    timeout_seconds: float,
+    heartbeat_seconds: float,
+    cpu_threads: int | None,
+) -> tuple[list[TranscriptSegment], str, str | None]:
+    global _PERSISTENT_ASR_CLIENT
+    with _PERSISTENT_ASR_CLIENT_LOCK:
+        if _PERSISTENT_ASR_CLIENT is None:
+            _PERSISTENT_ASR_CLIENT = _PersistentASRClient()
+        client = _PERSISTENT_ASR_CLIENT
+    return client.transcribe(
+        audio_path,
+        model_name=model_name,
+        language=language,
+        device=device,
+        compute_type=compute_type,
+        timeout_seconds=timeout_seconds,
+        heartbeat_seconds=heartbeat_seconds,
+        cpu_threads=cpu_threads,
+    )
+
+
+atexit.register(shutdown_persistent_asr_worker)
+
+
 def transcribe_audio(
     audio_path: Path, model_name: str = "small", language: str | None = None,
     device: str = "cpu", compute_type: str = "int8",
     timeout_seconds: float = 300.0, heartbeat_seconds: float = 15.0,
     cpu_threads: int | None = None,
+    persistent_worker: bool = False,
 ) -> tuple[list[TranscriptSegment], str, str | None]:
     """Run bounded ASR; timeout=0 keeps an in-process path for tests/embedded callers."""
+    if persistent_worker and timeout_seconds > 0:
+        return _persistent_transcribe_audio(
+            audio_path,
+            model_name=model_name,
+            language=language,
+            device=device,
+            compute_type=compute_type,
+            timeout_seconds=timeout_seconds,
+            heartbeat_seconds=heartbeat_seconds,
+            cpu_threads=cpu_threads,
+        )
     if timeout_seconds <= 0:
         return _transcribe_audio_inline(
             audio_path, model_name=model_name, language=language,
