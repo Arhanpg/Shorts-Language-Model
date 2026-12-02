@@ -51,10 +51,10 @@ def test_extract_ocr_features_samples_frames_and_aggregates(monkeypatch, tmp_pat
                 track_id="ocr_00000",
                 quality_status="accepted_candidate",
                 accepted_candidate=True,
-                engine="paddleocr-3-pp-ocrv6-small-cpu-mkldnn",
+                engine="paddleocr-3-pp-ocrv5-devanagari-cpu-onnxruntime",
                 frame_index=frames[0][0].frame_index,
             )
-        ], "paddleocr-3-pp-ocrv6-small-cpu-mkldnn"
+        ], "paddleocr-3-pp-ocrv5-devanagari-cpu-onnxruntime"
 
     monkeypatch.setattr(ocr_module, "run_ocr", fake_run_ocr)
     result = ocr_module.extract_ocr_features(
@@ -88,7 +88,7 @@ def test_missing_ocr_language_uses_shared_small_multilingual_profile():
     assert language is None
     assert version == "PP-OCRv5_multilingual"
     assert "language unavailable" in note
-    assert "PP-OCRv6 small covers English" in note
+    assert "PP-OCRv5 mobile general recognizer covers" in note
     assert "review visible text manually" in note
 
 
@@ -206,6 +206,6 @@ def test_chinese_japanese_and_korean_language_aliases_use_the_correct_recognizer
 def test_portuguese_ocr_uses_shared_small_profile():
     language, version, note = ocr_module.resolve_ocr_language("pt-BR")
     assert language == "pt"
-    assert version == "PP-OCRv5_multilingual"
+    assert version == "PP-OCRv5_latin"
     assert note is not None
     assert "Human-review OCR spans" in note
