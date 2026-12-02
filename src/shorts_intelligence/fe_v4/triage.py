@@ -70,8 +70,13 @@ def probe_visual(
     fps = capture.get(cv2.CAP_PROP_FPS) or 30.0
     frames = []
     previous_histogram = None
+    previous_gray = None
     cut_times = []
     edge_density = []
+    motion_scores: list[float] = []
+    sharpness_scores: list[float] = []
+    luminance_scores: list[float] = []
+    contrast_scores: list[float] = []
     sample_step = max(1, int(round(fps / max(sample_fps, 0.1))))
     frame_index = 0
 
@@ -86,14 +91,16 @@ def probe_visual(
             histogram = cv2.calcHist(
                 [hsv], [0, 1], None, [16, 16], [0, 180, 0, 256]
             )
-            if (
-                previous_histogram is not None
-                and cv2.compareHist(
+            histogram_distance = (
+                cv2.compareHist(
                     previous_histogram,
                     histogram,
                     cv2.HISTCMP_BHATTACHARYYA,
-                ) > 0.55
-            ):
+                )
+                if previous_histogram is not None else None
+            )
+            is_cut = histogram_distance is not None and histogram_distance > 0.55
+            if is_cut:
                 cut_times.append(frame_index / fps)
             previous_histogram = histogram
 
@@ -101,6 +108,29 @@ def probe_visual(
             edges = cv2.Canny(gray, 70, 150)
             density = float(np.mean(edges > 0))
             edge_density.append(density)
+
+            # Dense optical flow is computed on tiny grayscale frames to keep the
+            # CPU cost bounded. A cut is excluded because cross-scene flow is not
+            # meaningful physical motion.
+            motion_score = None
+            if previous_gray is not None and not is_cut:
+                flow = cv2.calcOpticalFlowFarneback(
+                    previous_gray, gray, None,
+                    pyr_scale=0.5, levels=2, winsize=9,
+                    iterations=2, poly_n=5, poly_sigma=1.1, flags=0,
+                )
+                magnitude = cv2.magnitude(flow[..., 0], flow[..., 1])
+                motion_score = float(np.median(magnitude))
+                motion_scores.append(motion_score)
+            previous_gray = gray
+
+            sharpness = float(cv2.Laplacian(gray, cv2.CV_32F).var())
+            luminance = float(np.mean(gray) / 255.0)
+            contrast = float(np.std(gray) / 255.0)
+            sharpness_scores.append(sharpness)
+            luminance_scores.append(luminance)
+            contrast_scores.append(contrast)
+
             timestamp_s = frame_index / fps
             frames.append({
                 "timestamp_s": timestamp_s,
@@ -108,6 +138,12 @@ def probe_visual(
                 "width": width,
                 "height": height,
                 "edge_density_proxy": density,
+                "motion_score_proxy": motion_score,
+                "histogram_distance": histogram_distance,
+                "is_cut_candidate": is_cut,
+                "sharpness_laplacian_variance": sharpness,
+                "luminance_mean": luminance,
+                "contrast_std": contrast,
             })
         frame_index += 1
 
@@ -119,10 +155,18 @@ def probe_visual(
         "cut_rate_per_min": len(cut_times) / max(duration_s / 60, 1e-6),
         "text_area_proxy": float(np.mean(edge_density)) if edge_density else None,
         "person_ratio": None,
-        "motion_variance": None,
+        "motion_mean": float(np.mean(motion_scores)) if motion_scores else None,
+        "motion_variance": float(np.var(motion_scores)) if motion_scores else None,
+        "motion_p95": float(np.percentile(motion_scores, 95)) if motion_scores else None,
+        "mean_sharpness_laplacian_variance": (
+            float(np.mean(sharpness_scores)) if sharpness_scores else None
+        ),
+        "mean_luminance": float(np.mean(luminance_scores)) if luminance_scores else None,
+        "mean_contrast_std": float(np.mean(contrast_scores)) if contrast_scores else None,
         "note": (
-            "Histogram cut candidates and edge-density proxy only; "
-            "no learned shot/person/text detector ran."
+            "Histogram cut candidates, edge-density proxy and low-resolution Farneback "
+            "optical-flow motion proxy; no learned shot/person/text detector ran. "
+            "Motion values are sensitive to frame sampling and are not action labels."
         ),
     }
 
