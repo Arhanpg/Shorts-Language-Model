@@ -48,12 +48,17 @@ def _cached_paddle_engine(
         version = "paddleocr-3"
     except TypeError:
         # Compatibility path for legacy PaddleOCR 2.x constructor signatures.
-        engine = factory(
-            use_angle_cls=True,
-            lang=options.get("lang") or "en",
-            show_log=False,
-            use_gpu=options.get("device") == "gpu:0",
-        )
+        legacy_options: dict[str, Any] = {
+            "use_angle_cls": True,
+            "show_log": False,
+            "use_gpu": options.get("device") == "gpu:0",
+        }
+        # Do not force English when the source language has no verified model
+        # route. Omitting lang allows the installed PaddleOCR package default;
+        # the caller records this as a fallback requiring human review.
+        if options.get("lang"):
+            legacy_options["lang"] = options["lang"]
+        engine = factory(**legacy_options)
         version = "paddleocr-2"
 
     cache[key] = (engine, version)
@@ -80,12 +85,25 @@ def _result_payload(result: Any) -> dict[str, Any]:
 
 def _ocr_script(text: str) -> str:
     ranges = {
-        "Latn": ((0x0041, 0x024F),), "Deva": ((0x0900, 0x097F),),
-        "Beng": ((0x0980, 0x09FF),), "Taml": ((0x0B80, 0x0BFF),),
-        "Telu": ((0x0C00, 0x0C7F),), "Knda": ((0x0C80, 0x0CFF),),
-        "Mlym": ((0x0D00, 0x0D7F),), "Thai": ((0x0E00, 0x0E7F),),
-        "Arab": ((0x0600, 0x06FF),), "Cyrl": ((0x0400, 0x052F),),
-        "Hang": ((0xAC00, 0xD7AF),), "Hani": ((0x4E00, 0x9FFF),),
+        "Latn": ((0x0041, 0x024F), (0x1E00, 0x1EFF)),
+        "Arab": ((0x0600, 0x06FF), (0x0750, 0x077F)),
+        "Hebr": ((0x0590, 0x05FF),),
+        "Deva": ((0x0900, 0x097F),),
+        "Guru": ((0x0A00, 0x0A7F),),
+        "Gujr": ((0x0A80, 0x0AFF),),
+        "Beng": ((0x0980, 0x09FF),),
+        "Orya": ((0x0B00, 0x0B7F),),
+        "Taml": ((0x0B80, 0x0BFF),),
+        "Telu": ((0x0C00, 0x0C7F),),
+        "Knda": ((0x0C80, 0x0CFF),),
+        "Mlym": ((0x0D00, 0x0D7F),),
+        "Thai": ((0x0E00, 0x0E7F),),
+        "Cyrl": ((0x0400, 0x052F),),
+        "Grek": ((0x0370, 0x03FF),),
+        "Mtei": ((0xABC0, 0xABFF),),
+        "Olck": ((0x1C50, 0x1C7F),),
+        "Hang": ((0xAC00, 0xD7AF), (0x1100, 0x11FF)),
+        "Hani": ((0x4E00, 0x9FFF),),
     }
     found = set()
     for char in text:
