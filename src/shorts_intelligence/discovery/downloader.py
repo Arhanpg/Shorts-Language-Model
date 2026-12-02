@@ -158,6 +158,14 @@ def _download_with_ytdlp(candidate: DiscoveredCandidate, output_dir: Path) -> Pa
         "socket_timeout": 30,
         "postprocessors": [{"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}],
     }
+    if candidate.platform == "youtube":
+        # yt-dlp documents request/download pacing as the safer response to guest
+        # rate limits. This is deliberately conservative and only affects YouTube.
+        options.update({
+            "sleep_requests": 0.75,
+            "sleep_interval": 5.0,
+            "max_sleep_interval": 10.0,
+        })
     # Prefer Node when available. Deno remains yt-dlp's default on machines
     # without Node, while this avoids the observed Deno challenge-runtime error.
     node_runtime = shutil.which("node")
@@ -182,7 +190,23 @@ def _download_with_ytdlp(candidate: DiscoveredCandidate, output_dir: Path) -> Pa
     except DownloadError:
         raise
     except Exception as exc:
-        raise DownloadError(f"yt-dlp failed for {candidate.canonical_url}: {exc}") from exc
+        detail = str(exc)
+        folded = detail.casefold()
+        if candidate.platform == "youtube" and any(
+            marker in folded
+            for marker in (
+                "429", "too many requests", "rate limit",
+                "sign in to confirm", "not a bot", "bot check",
+            )
+        ):
+            raise DownloadError(
+                "YouTube refused this anonymous request (rate limit or bot verification). "
+                "The runner stopped this URL instead of repeatedly retrying it. "
+                "Wait for the cooldown and retry later; an optional yt-dlp PO-token "
+                "provider may help, but it cannot guarantee access from a blocked IP. "
+                f"Original error: {detail}"
+            ) from exc
+        raise DownloadError(f"yt-dlp failed for {candidate.canonical_url}: {detail}") from exc
 
     for path in candidate_paths:
         if path.exists() and path.suffix.lower() == ".mp4" and path.stat().st_size > 0:
