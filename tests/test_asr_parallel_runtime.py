@@ -57,6 +57,7 @@ def test_cpu_thread_budget_is_applied_to_faster_whisper(monkeypatch, tmp_path):
 
 def test_v4_asr_stage_forwards_persistent_worker_flag(monkeypatch, tmp_path):
     from pathlib import Path
+
     from shorts_intelligence.fe_v4 import pipeline as pipeline_module
 
     captured = {}
