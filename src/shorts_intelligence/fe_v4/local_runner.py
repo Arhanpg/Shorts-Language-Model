@@ -1101,7 +1101,9 @@ class LocalFeatureRunner:
             raise
 
     def _extract_one(self, item: URLItem, media_path: Path) -> tuple[dict[str, Any], Path]:
-        output_dir = (self.output_dir if self.local_only else self.work_dir / "features") / item.platform / item.media_id
+        local_only = getattr(self, "local_only", False)
+        output_root = getattr(self, "output_dir", self.work_dir / "features") if local_only else self.work_dir / "features"
+        output_dir = output_root / item.platform / item.media_id
         output_dir.mkdir(parents=True, exist_ok=True)
         record = extract_v4(
             media_path, output_dir, platform=item.platform, media_id=item.media_id,
