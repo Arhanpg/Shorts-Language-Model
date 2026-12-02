@@ -1745,21 +1745,30 @@ class LocalFeatureRunner:
                 skipped_completed += 1
                 continue
             proposed.append(item)
-            if len(proposed) >= self.limit:
+            # When GitHub's tree response is truncated, limit remote existence
+            # probes; the local-only path scans the full inventory so atomic
+            # claiming can fill the next batch even if another process has leased
+            # the first several IDs.
+            if (
+                remote_tree_truncated
+                and self.publisher is not None
+                and len(proposed) >= self.limit
+            ):
                 break
 
         if self.dry_run:
+            preview = proposed[:self.limit]
             console.print(
-                f"[bold green]Dry run:[/bold green] next batch = {len(proposed):,} "
+                f"[bold green]Dry run:[/bold green] next batch = {len(preview):,} "
                 "uncompleted unique videos."
             )
-            for item in proposed[:20]:
+            for item in preview[:20]:
                 console.print(f"  {item.platform}: {item.media_id}  {item.url}")
             return {
                 "inventory": len(inventory),
                 "skipped_completed": skipped_completed,
                 "skipped_failed": skipped_failed,
-                "selected": len(proposed),
+                "selected": len(preview),
                 "dry_run": True,
                 "state_database": str(self.state_db),
             }
