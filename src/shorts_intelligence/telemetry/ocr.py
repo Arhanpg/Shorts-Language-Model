@@ -27,9 +27,87 @@ class OCRError(RuntimeError):
 _ENGINE_CACHE: OrderedDict[tuple[Any, ...], tuple[Any, str]] = OrderedDict()
 _ENGINE_CACHE_LOCK = threading.RLock()
 _ENGINE_INFERENCE_LOCK = threading.RLock()
-_MAX_CACHED_ENGINES = 2
+_MAX_CACHED_ENGINES = 8
 _OCR_DETECTION_MODEL = "PP-OCRv6_small_det"
-_OCR_RECOGNITION_MODEL = "PP-OCRv6_small_rec"
+_OCR_DEFAULT_RECOGNITION_MODEL = "PP-OCRv5_mobile_rec"
+_OCR_RECOGNIZERS = {
+    "en": ("en_PP-OCRv5_mobile_rec", "pp-ocrv5-english"),
+    "ch": ("PP-OCRv5_mobile_rec", "pp-ocrv5-multilingual"),
+    "chinese_cht": ("PP-OCRv5_mobile_rec", "pp-ocrv5-multilingual"),
+    "japan": ("PP-OCRv5_mobile_rec", "pp-ocrv5-multilingual"),
+    "af": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "az": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "bs": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "ca": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "cs": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "cy": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "da": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "de": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "es": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "et": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "eu": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "fi": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "fr": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "ga": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "gl": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "hr": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "hu": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "id": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "is": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "it": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "ku": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "la": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "lb": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "lt": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "lv": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "mi": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "ms": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "mt": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "nl": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "no": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "oc": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "pl": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "pt": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "qu": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "rm": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "ro": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "rs_latin": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "sk": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "sl": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "sq": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "sv": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "sw": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "tl": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "tr": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "uz": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "vi": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "french": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "german": ("latin_PP-OCRv5_mobile_rec", "pp-ocrv5-latin"),
+    "hi": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "mr": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "ne": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "sa": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "bh": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "bho": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "mai": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "mah": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "new": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "gom": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "ang": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "bgc": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "sck": ("devanagari_PP-OCRv5_mobile_rec", "pp-ocrv5-devanagari"),
+    "ta": ("ta_PP-OCRv5_mobile_rec", "pp-ocrv5-tamil"),
+    "te": ("te_PP-OCRv5_mobile_rec", "pp-ocrv5-telugu"),
+    "kn": ("ka_PP-OCRv3_mobile_rec", "pp-ocrv3-kannada-review-required"),
+    "ur": ("arabic_PP-OCRv5_mobile_rec", "pp-ocrv5-arabic"),
+    "sd": ("arabic_PP-OCRv5_mobile_rec", "pp-ocrv5-arabic"),
+    "ar": ("arabic_PP-OCRv5_mobile_rec", "pp-ocrv5-arabic"),
+    "th": ("th_PP-OCRv5_mobile_rec", "pp-ocrv5-thai"),
+    "el": ("el_PP-OCRv5_mobile_rec", "pp-ocrv5-greek"),
+    "ru": ("cyrillic_PP-OCRv5_mobile_rec", "pp-ocrv5-cyrillic"),
+    "be": ("eslav_PP-OCRv5_mobile_rec", "pp-ocrv5-east-slavic"),
+    "ko": ("korean_PP-OCRv5_mobile_rec", "pp-ocrv5-korean"),
+}
 _OCR_CPU_THREADS = max(4, min(6, (os.cpu_count() or 8) // 2))
 _OCR_RECOGNITION_BATCH_SIZE = 8
 
@@ -417,6 +495,9 @@ def run_ocr(
         ) from exc
 
     actual_device = "gpu-0" if prefer_gpu and paddle_cuda_available else "cpu"
+    recognition_model, profile = _OCR_RECOGNIZERS.get(
+        language or "", (_OCR_DEFAULT_RECOGNITION_MODEL, "pp-ocrv6-small")
+    )
     init_started = time.perf_counter()
     try:
         use_onnxruntime = actual_device == "cpu"
@@ -427,7 +508,7 @@ def run_ocr(
             "device": "gpu:0" if actual_device == "gpu-0" else "cpu",
             "engine": "onnxruntime" if use_onnxruntime else "paddle_static",
             "text_detection_model_name": _OCR_DETECTION_MODEL,
-            "text_recognition_model_name": _OCR_RECOGNITION_MODEL,
+            "text_recognition_model_name": recognition_model,
             "text_recognition_batch_size": _OCR_RECOGNITION_BATCH_SIZE,
         }
         if use_onnxruntime:
@@ -437,7 +518,7 @@ def run_ocr(
                 "intra_op_num_threads": _OCR_CPU_THREADS,
                 "inter_op_num_threads": 1,
                 "execution_mode": "sequential",
-                "graph_optimization_level": "ORT_ENABLE_ALL",
+                "graph_optimization_level": 99,  # ONNX Runtime GraphOptimizationLevel.ORT_ENABLE_ALL
             }
         engine, version, cache_hit = _cached_paddle_engine(
             PaddleOCR, constructor_options
@@ -448,10 +529,9 @@ def run_ocr(
         ) from exc
     init_elapsed_ms = (time.perf_counter() - init_started) * 1000.0
 
-    # One compact profile avoids downloading a separate server detector and a
-    # different recognizer for each ASR language. CPU uses ONNX Runtime; explicitly
-    # requested GPU OCR uses Paddle Static and the same model weights.
-    profile = "pp-ocrv6-small"
+    # One compact detector is shared; the recognition checkpoint changes only
+    # when the ASR hint identifies a documented script-specific model. CPU uses
+    # ONNX Runtime while GPU mode uses Paddle Static.
     runtime = "onnxruntime" if actual_device == "cpu" else "paddle-static"
     spans = []
     inference_started = time.perf_counter()

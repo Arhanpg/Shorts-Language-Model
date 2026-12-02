@@ -17,6 +17,7 @@ from shorts_intelligence.fe_v4.local_runner import (
     _backup_local_output,
     _copy_local_artifacts,
     _discard_local_backup,
+    _find_project_root,
     _recover_local_output_backups,
     _resolve_github_token,
     _restore_local_output,
@@ -29,18 +30,25 @@ from shorts_intelligence.fe_v4.local_runner import (
 )
 
 
-def test_completed_items_are_reprocessed_only_with_explicit_flag():
+def test_completed_items_are_permanently_excluded_even_with_legacy_flag():
     assert not _should_process_item(
         "completed",
         retry_failed=False,
         reprocess_completed=False,
         pending_publish=False,
     )
-    assert _should_process_item(
+    assert not _should_process_item(
         "completed",
         retry_failed=False,
         reprocess_completed=True,
         pending_publish=False,
+    )
+    assert _should_process_item(
+        "completed",
+        retry_failed=False,
+        reprocess_completed=False,
+        pending_publish=False,
+        rebuild_completed=True,
     )
     assert not _should_process_item(
         "pending_publish",
@@ -263,6 +271,9 @@ def test_publisher_refuses_public_destination():
 
 
 def test_gpu_detection_uses_asr_cuda_and_cpu_ocr_for_four_gb_card(monkeypatch):
+    monkeypatch.setattr(
+        local_runner, "_probe_asr_cuda_runtime", lambda: (True, [])
+    )
     fake_ct2 = ModuleType("ctranslate2")
     fake_ct2.get_cuda_device_count = lambda: 1
     fake_paddle = ModuleType("paddle")
@@ -288,6 +299,9 @@ def test_gpu_detection_uses_asr_cuda_and_cpu_ocr_for_four_gb_card(monkeypatch):
 
 
 def test_gpu_device_roles_can_be_explicitly_swapped(monkeypatch):
+    monkeypatch.setattr(
+        local_runner, "_probe_asr_cuda_runtime", lambda: (True, [])
+    )
     fake_ct2 = ModuleType("ctranslate2")
     fake_ct2.get_cuda_device_count = lambda: 1
     fake_paddle = ModuleType("paddle")
@@ -322,6 +336,19 @@ def test_local_cli_feature_commands_are_registered():
     assert "--github-token" in option_names
     assert "--github-token-prompt" in option_names
     assert "--reprocess-completed" in option_names
+    assert "--rebuild-completed" in option_names
+    state_db_option = next(
+        parameter for parameter in run_command.params
+        if "--state-db" in getattr(parameter, "opts", [])
+    )
+    assert state_db_option.default == Path(".shortslm/local_features.sqlite3")
+
+    status_command = features_command.commands["status"]
+    status_db_option = next(
+        parameter for parameter in status_command.params
+        if "--state-db" in getattr(parameter, "opts", [])
+    )
+    assert status_db_option.default == Path(".shortslm/local_features.sqlite3")
 
     destination_command = features_command.commands["check-destination"]
     destination_options = {
@@ -710,3 +737,288 @@ def test_recover_interrupted_reprocess_keeps_complete_new_bundle(tmp_path):
     assert recovered == 0
     assert (output_dir / "clip-2.fe-v4.json").read_text(encoding="utf-8") == "new-output"
     assert not backup_dir.exists()
+
+
+
+def test_gpu_detection_falls_back_when_cuda_runtime_libraries_are_missing(monkeypatch):
+    fake_ct2 = ModuleType("ctranslate2")
+    fake_ct2.get_cuda_device_count = lambda: 1
+    fake_paddle = ModuleType("paddle")
+    fake_paddle.is_compiled_with_cuda = lambda: True
+    fake_paddle.device = SimpleNamespace(
+        cuda=SimpleNamespace(device_count=lambda: 1)
+    )
+    monkeypatch.setitem(sys.modules, "ctranslate2", fake_ct2)
+    monkeypatch.setitem(sys.modules, "paddle", fake_paddle)
+    monkeypatch.setattr("shutil.which", lambda _name: None)
+    monkeypatch.setattr(
+        local_runner,
+        "_probe_asr_cuda_runtime",
+        lambda: (False, ["cublas64_12.dll", "cudnn64_9.dll"]),
+    )
+
+    devices = detect_local_devices("auto", "auto")
+
+    assert devices["asr_cuda_count"] == 1
+    assert devices["asr_cuda_available"] is False
+    assert devices["asr_device"] == "cpu"
+    assert devices["asr_cuda_missing_libraries"] == [
+        "cublas64_12.dll", "cudnn64_9.dll"
+    ]
+    assert devices["ocr_device"] == "cuda"
+
+
+
+def test_sqlite_claims_are_atomic_and_completed_ids_never_repeat(tmp_path):
+    store_a = LocalFeatureStore(tmp_path / "project" / ".shortslm" / "local_features.sqlite3")
+    store_b = LocalFeatureStore(tmp_path / "project" / ".shortslm" / "local_features.sqlite3")
+    items = [
+        URLItem("youtube", f"VideoID{i:06d}", f"https://www.youtube.com/shorts/VideoID{i:06d}")
+        for i in range(4)
+    ]
+    try:
+        first, first_stats = store_a.claim_batch(
+            items, limit=2, lease_owner="worker-a", retry_failed=False
+        )
+        second, second_stats = store_b.claim_batch(
+            items, limit=2, lease_owner="worker-b", retry_failed=False
+        )
+
+        assert [item.media_id for item in first] == ["VideoID000000", "VideoID000001"]
+        assert [item.media_id for item in second] == ["VideoID000002", "VideoID000003"]
+        assert first_stats["claimed"] == 2
+        assert second_stats["claimed"] == 2
+        assert not ({item.key for item in first} & {item.key for item in second})
+
+        store_a.mark_local_completed(first[0], tmp_path / "features" / "youtube" / first[0].media_id)
+        store_a.release_claims("worker-a")
+        store_b.release_claims("worker-b")
+
+        third, third_stats = store_b.claim_batch(
+            items, limit=4, lease_owner="worker-c", retry_failed=False
+        )
+        assert first[0].key not in {item.key for item in third}
+        assert third_stats["completed"] == 1
+        assert len(third) == 3
+
+        rebuilt, rebuild_stats = store_a.claim_batch(
+            [first[0]],
+            limit=1,
+            lease_owner="rebuild",
+            retry_failed=False,
+            rebuild_completed=True,
+        )
+        assert [item.media_id for item in rebuilt] == ["VideoID000000"]
+        assert rebuild_stats["claimed"] == 1
+    finally:
+        store_a.close()
+        store_b.close()
+
+
+def test_sqlite_claims_are_unique_across_concurrent_store_connections(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    database = tmp_path / "state.sqlite3"
+    inventory = [
+        URLItem("instagram", f"Reel{i:08d}", f"https://www.instagram.com/reel/Reel{i:08d}/")
+        for i in range(100)
+    ]
+    stores = [LocalFeatureStore(database), LocalFeatureStore(database)]
+
+    def claim(index):
+        return stores[index].claim_batch(
+            inventory,
+            limit=50,
+            lease_owner=f"parallel-{index}",
+            retry_failed=False,
+        )[0]
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = list(pool.map(claim, range(2)))
+        first_keys = {item.key for item in first}
+        second_keys = {item.key for item in second}
+        assert len(first) == 50
+        assert len(second) == 50
+        assert first_keys.isdisjoint(second_keys)
+        assert len(first_keys | second_keys) == 100
+    finally:
+        for store in stores:
+            store.close()
+
+
+def test_legacy_feature_ledger_migrates_completed_ids_once(tmp_path):
+    legacy_path = (
+        tmp_path / "Personal features" / "features-output" / ".shortslm"
+        / "local_features_v4_1_4.sqlite3"
+    )
+    legacy = LocalFeatureStore(legacy_path)
+    item = URLItem("youtube", "AbCdEf12345", "https://www.youtube.com/shorts/AbCdEf12345")
+    unfinished = URLItem("instagram", "IG000001", "https://www.instagram.com/reel/IG000001/")
+    try:
+        legacy.queue(item)
+        legacy.mark_local_completed(item, tmp_path / "features" / "youtube" / item.media_id)
+        legacy.queue(unfinished)
+    finally:
+        legacy.close()
+
+    project_store = LocalFeatureStore(tmp_path / "Shorts-Language-Model" / ".shortslm" / "local_features.sqlite3")
+    try:
+        migrated = project_store.import_legacy_database(legacy_path)
+        assert migrated == 2
+        assert project_store.states()[item.key] == "completed"
+        assert project_store.states()[unfinished.key] == "deferred"
+        assert project_store.import_legacy_database(legacy_path) == 0
+    finally:
+        project_store.close()
+
+
+def test_local_manifests_recover_completed_ids_when_legacy_sqlite_is_missing(tmp_path):
+    output_root = tmp_path / "Personal features" / "Local features"
+    item = URLItem(
+        "youtube",
+        "AbCdEf12345",
+        "https://www.youtube.com/shorts/AbCdEf12345",
+    )
+    output_dir = output_root / item.platform / item.media_id
+    output_dir.mkdir(parents=True)
+    manifest = {
+        "schema_version": "shortslm.local-feature-manifest.v1",
+        "platform": item.platform,
+        "media_id": item.media_id,
+        "canonical_url": item.url,
+    }
+    (output_dir / "local-run-manifest.json").write_text(
+        json.dumps(manifest), encoding="utf-8"
+    )
+
+    store = LocalFeatureStore(
+        tmp_path / "Shorts-Language-Model" / ".shortslm" / "local_features.sqlite3"
+    )
+    try:
+        assert store.seed_local_manifests(output_root) == 1
+        assert store.states()[item.key] == "completed"
+        assert store.seed_local_manifests(output_root) == 0
+
+        # History remains after the output directory is later cleaned from F:.
+        (output_dir / "local-run-manifest.json").unlink()
+        assert store.states()[item.key] == "completed"
+    finally:
+        store.close()
+
+
+def test_completed_ids_remain_excluded_after_source_inventory_changes(tmp_path):
+    input_dir = tmp_path / "urls"
+    input_dir.mkdir()
+    insta_path = input_dir / "instagram_reels.txt"
+    youtube_path = input_dir / "youtube_shorts.txt"
+    insta_path.write_text(
+        "https://www.instagram.com/reel/IG000001/\n"
+        "https://www.instagram.com/reel/IG000002/\n",
+        encoding="utf-8",
+    )
+    youtube_path.write_text("https://www.youtube.com/shorts/AbCdEf12345\n", encoding="utf-8")
+    first_inventory, _ = load_url_inventory(input_dir)
+    store = LocalFeatureStore(tmp_path / "project" / ".shortslm" / "local_features.sqlite3")
+    try:
+        claimed, _ = store.claim_batch(
+            first_inventory, limit=2, lease_owner="first", retry_failed=False
+        )
+        for item in claimed:
+            store.mark_local_completed(item, tmp_path / "outputs" / item.media_id)
+
+        # Simulate deleting the old input text files and replacing them with
+        # fresh discovery files that still contain one previously completed ID.
+        insta_path.unlink()
+        youtube_path.unlink()
+        insta_path.write_text(
+            "https://www.instagram.com/reel/IG000001/\n"
+            "https://www.instagram.com/reel/IG000003/\n",
+            encoding="utf-8",
+        )
+        youtube_path.write_text(
+            "https://www.youtube.com/shorts/ZYXwvu98765\n",
+            encoding="utf-8",
+        )
+        second_inventory, _ = load_url_inventory(input_dir)
+        next_batch, stats = store.claim_batch(
+            second_inventory, limit=10, lease_owner="second", retry_failed=False
+        )
+
+        assert {item.media_id for item in next_batch} == {"IG000003", "ZYXwvu98765"}
+        assert stats["completed"] == 1
+    finally:
+        store.close()
+
+
+
+def test_project_root_is_found_from_a_nested_working_directory(monkeypatch, tmp_path):
+    project = tmp_path / "Shorts-Language-Model"
+    nested = project / "scripts" / "local"
+    (project / "src" / "shorts_intelligence").mkdir(parents=True)
+    nested.mkdir(parents=True)
+    (project / "pyproject.toml").write_text("[project]\nname='shorts-lm'\n", encoding="utf-8")
+    monkeypatch.chdir(nested)
+
+    assert _find_project_root() == project.resolve()
+
+
+
+def test_rebuild_completed_selects_only_completed_ids_and_never_new_urls(tmp_path):
+    store = LocalFeatureStore(tmp_path / "state.sqlite3")
+    completed = URLItem("youtube", "AbCdEf12345", "https://www.youtube.com/shorts/AbCdEf12345")
+    unseen = URLItem("youtube", "ZyXwVu98765", "https://www.youtube.com/shorts/ZyXwVu98765")
+    try:
+        claimed, _ = store.claim_batch(
+            [completed], limit=1, lease_owner="first", retry_failed=False
+        )
+        assert claimed == [completed]
+        store.mark_local_completed(completed, tmp_path / "out" / completed.media_id)
+
+        rebuilt, stats = store.claim_batch(
+            [completed, unseen],
+            limit=10,
+            lease_owner="rebuild",
+            retry_failed=False,
+            rebuild_completed=True,
+        )
+        assert rebuilt == [completed]
+        assert stats["claimed"] == 1
+        assert unseen.key not in store.states()
+        assert store.states()[completed.key] == "queued"
+    finally:
+        store.close()
+
+
+def test_failed_completed_rebuild_restores_previous_bundle_and_completion_state(tmp_path):
+    runner = local_runner.LocalFeatureRunner.__new__(local_runner.LocalFeatureRunner)
+    runner.local_only = True
+    runner.output_dir = tmp_path / "features"
+    runner._reprocess_backups = {}
+    runner.store = LocalFeatureStore(tmp_path / "state.sqlite3")
+    item = URLItem("instagram", "IG000001", "https://www.instagram.com/reel/IG000001/")
+    output_dir = runner.output_dir / item.platform / item.media_id
+    output_dir.mkdir(parents=True)
+    (output_dir / "local-run-manifest.json").write_text(
+        '{"schema_version":"shortslm.local-feature-manifest.v1"}',
+        encoding="utf-8",
+    )
+    runner.store.queue(item)
+    runner.store.mark_local_completed(item, output_dir)
+    original = output_dir / "local-run-manifest.json"
+
+    try:
+        runner._backup_existing_output(item)
+        assert not output_dir.exists()
+        assert (output_dir.parent / ".IG000001.reprocess-backup").exists()
+
+        output_dir.mkdir(parents=True)
+        (output_dir / "partial.txt").write_text("incomplete", encoding="utf-8")
+        runner.store.set_status(item, "failed", "simulated rebuild failure")
+        runner._restore_existing_output(item)
+
+        assert original.is_file()
+        assert not (output_dir / "partial.txt").exists()
+        assert runner.store.states()[item.key] == "completed"
+    finally:
+        runner.close()

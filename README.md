@@ -153,40 +153,51 @@ Processing resumes from a downloaded MP4 when ASR/OCR fails. The SQLite database
 
 ### Local-only feature extraction on Windows
 
-For laptop extraction without GitHub authentication or automated publishing, use the `--local-only` mode. All durable per-video artifacts are written to:
+For laptop extraction without GitHub authentication or automated publishing, use `--local-only`. Per-video feature artifacts are written to:
 
-`F:\Personal features\ShortsLM-Personal-Features\personal_pilot\Local features`
+`F:\\Personal features\\ShortsLM-Personal-Features\\personal_pilot\\Local features`
 
-25-video throughput test (rebuild prior completed outputs and retry failures):
+The permanent deduplication database is stored in the **Shorts-Language-Model checkout**, not beside the extracted features:
 
-```powershell
-shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only --reprocess-completed --retry-failed
-```
+`D:\\Shorts LLM\\Shorts-Language-Model\\.shortslm\\local_features.sqlite3`
 
-After merging the v4.2.0 performance update, upgrade the active environment:
+The first run after this update migrates the previous `<output-root>\\.shortslm\\local_features_v4_1_4.sqlite3` ledger into that project-local database when the old database is still present. It also performs a one-time scan of retained per-video `local-run-manifest.json` files as a fallback if that legacy SQLite file is already missing. The migration preserves completed IDs; interrupted in-flight rows are made retryable. **Run at least once before deleting the old F: `.shortslm` state folder or the retained feature folders.** After migration, deleting/replacing URL text files or deleting F: feature folders does not erase the completed-ID history. Do not delete the project `.shortslm` directory during routine cleanup.
 
-```powershell
-python -m pip install --upgrade "paddleocr>=3.7,<4" "onnxruntime>=1.20,<2" "yt-dlp[default]>=2026.11.23"
-```
-
-For the YouTube JavaScript challenge solver, install Deno 2.3 or newer:
+Normal pilot command:
 
 ```powershell
-irm https://deno.land/install.ps1 | iex
-deno --version
+shorts-lm features run --input-dir "D:\\Shorts LLM\\Shorts-Language-Model\\data\\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only
 ```
 
-The current yt-dlp EJS guide recommends Deno; Node is supported from version 22 but is not forced by ShortsLM.
+Run the same command with `--limit 1000` for a 1,000-video batch. Re-running it takes the next unseen URLs; completed IDs are excluded by platform/media ID even if their original URL file or F: feature folder has been deleted. Atomic SQLite claims prevent two simultaneous runs from acquiring the same ID. Active claims are leased and recovered as deferred if a process exits unexpectedly.
 
-When upgrading a ledger that already marks pilot clips completed, add `--reprocess-completed` once to rebuild those clips with the new OCR profile. Add `--retry-failed` only when you want to retry previously failed items; omit both flags for normal future batches. The v4.2.0 command above includes both flags for your interrupted 25-video batch.
+**Do not use `--reprocess-completed`.** It remains only as a compatibility flag for old commands and is ignored. `--retry-failed` retries permanent failures; temporarily deferred YouTube IDs are automatically eligible on the next run.
 
-After manually checking the JSON, ASR, OCR and training-view outputs, run the next 1,000 with the same command and `--limit 1000`. The local SQLite ledger skips completed IDs on subsequent runs. No GitHub token is read and no GitHub API request or push is made. Use `--output-dir` to change the destination. The MP4 scratch downloads are removed after successful extraction; generated feature artifacts and per-video manifests are retained.
+To repair the previously completed 25-video pilot, whose v4.2.0 bundles had failed OCR initialization, use this separate one-time local-only command after merging:
 
-The v4.2.0 local batch runner keeps Faster-Whisper warm in a dedicated worker that never imports Paddle/VidTrace, eliminating the Windows Paddle DLL cross-process conflict while retaining timeout/restart protection. OCR now uses one cached PP-OCRv6 small multilingual detector/recognizer profile and ONNX Runtime CPU inference with a bounded 4–6 thread budget. This replaces the previous server/medium CPU model path and the per-language model initialization overhead. PaddleOCR inference stays serialized around its shared predictor; two whole-video feature jobs overlap downloads, audio decode, visual analysis and non-OCR stages. YouTube pre-download sleeps of 5–10 seconds have been removed, yt-dlp no longer forces the failing Node runtime, and Deno is preferred when available. The local outputs still distinguish measured proxies from semantic labels: no person/pose detector, VLM, music-mood classifier or source-separation model is claimed by this baseline.
+```powershell
+shorts-lm features run --input-dir "D:\\Shorts LLM\\Shorts-Language-Model\\data\\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --ocr-device auto --local-only --rebuild-completed
+```
 
-For YouTube, the downloader serializes extractor sessions and applies yt-dlp request pacing to reduce guest-session 429s. Anonymous access is not guaranteed: YouTube may still block a flagged IP or require sign-in for a particular video. An optional PO-token plugin can be installed with `pip install -e ".[youtube-pot]"` and a local provider service; see [the local runner guide](docs/LOCAL_WINDOWS_FEATURE_RUNNER.md). The provider may help with some bot checks, but it does not override IP-based login restrictions or guarantee every download. After a 429 or bot-check response, ShortsLM pauses further YouTube requests for the rest of that batch while Instagram downloads continue. Those YouTube IDs are checkpointed as deferred and are selected automatically by the next normal run after a cooldown.
+`--rebuild-completed` selects only already-completed IDs in the current input inventory; it never adds unseen URLs. Existing output folders are backed up and restored, and the old completion record is preserved if a rebuild fails. Do not include this flag in normal 1,000-video runs.
 
-The per-video JSONL views are **schema-ready, not automatically training-eligible**. Training still requires appropriate media permission, retained/linked input assets where needed, and human-reviewed targets. Do not treat machine transcripts or OCR as verified labels.
+### v4.2.3 feature quality and latency changes
+
+The earlier v4.2.0 pilot had `ocr.status=failed` on all 25 inspected bundles because the ONNX Runtime `graph_optimization_level` was passed as the string `"ORT_ENABLE_ALL"`. The new code uses the required numeric enum value `99`. Those old 25 bundles have zero OCR spans because OCR did not initialize; this does **not** mean the videos contained no visible text. Use the explicit rebuild command above to replace those bundles.
+
+OCR uses the PP-OCRv6 small detector with script-specific PP-OCRv5 recognizers: an English-specific PP-OCRv5 model, Latin-script PP-OCRv5 for supported Latin languages, PP-OCRv5 multilingual for Simplified/Traditional Chinese and Japanese, PP-OCRv5 Korean, PP-OCRv5 Devanagari for Hindi/Marathi and other Devanagari text, PP-OCRv5 Tamil/Telugu/Arabic and other documented scripts, plus the explicit Kannada PP-OCRv3 checkpoint. Selection comes from the ASR spoken-language hint, not visual script detection, so OCR text still requires human review. Unsupported scripts are marked `unavailable` rather than silently using another recognizer. The current local PaddleOCR route does not yet cover all Indian scripts (including Bengali, Gujarati, Malayalam, Odia and Punjabi); those need a separately validated scene-text model before OCR-dependent training. The model names and language coverage follow [PaddleOCR's current text recognition table](https://www.paddleocr.ai/latest/en/version3.x/module_usage/text_recognition.html).
+
+Your Windows log showed `cublas64_12.dll` could not be loaded even though CTranslate2 reported a CUDA device. The new startup probe checks the CUDA 12 cuBLAS and cuDNN 9 runtime libraries before selecting Faster-Whisper CUDA. If they are missing, it reports the exact missing library and chooses CPU deliberately. Once the DLLs are installed and visible on `PATH`, `--device auto` can select CUDA; use the actual `asr.engine` in the new run report to confirm the backend.
+
+Whisper keeps `large-v3-turbo`, its warm persistent worker, and beam size 3, but skips unused word-level alignment because the exported ASR view uses segment-level timestamps. This is a targeted latency reduction without switching to a smaller, lower-quality speech model. Keep `--feature-workers 2` on the RTX 3050 4 GB laptop until a measured pilot shows more headroom.
+
+Check the project-local ledger with:
+
+```powershell
+shorts-lm features status
+```
+
+Local JSONL views remain schema-ready, not automatically training-eligible. Rights are still unassessed and machine transcripts/OCR require quality review; do not fine-tune on them as ground truth without verification and appropriate permissions.
 
 ## Local persistence and deduplication
 

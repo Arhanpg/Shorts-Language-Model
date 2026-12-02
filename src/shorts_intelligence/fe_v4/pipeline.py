@@ -18,7 +18,7 @@ from shorts_intelligence.telemetry.audio import analyze_audio
 
 from .contracts import ClipFeaturesV4, Event, FeatureValue, ModalityStatus
 from .ledger import StageLedger
-from .ocr import extract_ocr_features
+from .ocr import extract_ocr_features, resolve_ocr_language
 from .physics import compile_events, cut_beat_sync, hook_physics
 from .router import route_archetype
 from .serialization import write_parquet, write_tier_b
@@ -278,7 +278,7 @@ def extract_v4(
         stage_revision = {
             "visual_probe": "4.1.5",
             "asr": "4.1.6",
-            "ocr": "4.2.0",
+            "ocr": "4.2.3",
         }.get(name, "4.1.3")
         key, _ = ledger.key(digest, name, stage_revision, config)
         cached = ledger.reusable(digest, name, stage_revision, config)
@@ -433,18 +433,28 @@ def extract_v4(
             asr = asr_future.result()
 
 
+    ocr_language, ocr_profile, _ocr_language_note = resolve_ocr_language(
+        asr.get("detected_language")
+    )
     ocr_config = {
         "enabled": enable_ocr,
         "max_frames": ocr_max_frames,
         "confidence_threshold": ocr_confidence_threshold,
         "prefer_gpu": ocr_prefer_gpu,
         "provider": "paddleocr-3-process-cache",
-        "model_profile": "PP-OCRv6_small_det+PP-OCRv6_small_rec",
-        "engine": "onnxruntime-cpu",
-        "engine_config": "sequential-cpu-execution",
+        "model_profile": f"PP-OCRv6_small_det+{ocr_profile}",
+        "source_language": asr.get("detected_language"),
+        "recognition_language_route": ocr_language,
+        "engine": "paddle-static-gpu" if ocr_prefer_gpu else "onnxruntime-cpu",
+        "engine_config": (
+            "paddle-static-gpu"
+            if ocr_prefer_gpu
+            else "sequential-cpu-execution-graph-optimization-99"
+        ),
+        "graph_optimization_level": 99,
         "cpu_threads": "adaptive-4-to-6",
         "recognition_batch_size": 8,
-        "revision": "4.2.0",
+        "revision": "4.2.3",
     }
     ocr = run_optional_stage(
         "ocr",
@@ -766,7 +776,7 @@ def extract_v4(
         *timestamp_warnings,
     ]
     record = ClipFeaturesV4(
-        "4.2.0",
+        "4.2.3",
         {
             **meta,
             "platform": platform,
@@ -775,7 +785,7 @@ def extract_v4(
         },
         {
             "pipeline": "ShortsLM-FE",
-            "version": "4.2.0",
+            "version": "4.2.3",
             "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
             "stage_keys": stage_keys,
         },

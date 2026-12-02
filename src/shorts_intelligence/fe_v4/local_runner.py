@@ -13,11 +13,12 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from collections import defaultdict, deque
 from collections.abc import Iterable
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Semaphore, Thread
@@ -187,9 +188,17 @@ class LocalFeatureStore:
                 attempts INTEGER NOT NULL DEFAULT 0, media_sha256 TEXT,
                 commit_sha TEXT, local_output_dir TEXT, files_json TEXT,
                 last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-                completed_at TEXT, PRIMARY KEY(platform,media_id)
+                completed_at TEXT, lease_owner TEXT, lease_expires_at TEXT,
+                PRIMARY KEY(platform,media_id)
             )"""
         )
+        columns = {
+            str(row[1]) for row in self._db.execute("PRAGMA table_info(feature_jobs)").fetchall()
+        }
+        if "lease_owner" not in columns:
+            self._db.execute("ALTER TABLE feature_jobs ADD COLUMN lease_owner TEXT")
+        if "lease_expires_at" not in columns:
+            self._db.execute("ALTER TABLE feature_jobs ADD COLUMN lease_expires_at TEXT")
         self._db.execute(
             "CREATE INDEX IF NOT EXISTS idx_feature_jobs_status ON feature_jobs(status)"
         )
@@ -201,6 +210,252 @@ class LocalFeatureStore:
     def close(self) -> None:
         with self._lock:
             self._db.close()
+
+    def import_legacy_database(self, legacy_path: Path) -> int:
+        """Merge a previous feature-output ledger into the project-local ledger once."""
+        legacy_path = legacy_path.expanduser().resolve()
+        if not legacy_path.is_file() or legacy_path == self.path:
+            return 0
+        marker = f"migration:{legacy_path}"
+        if self.get_meta(marker) == "complete":
+            return 0
+        source = sqlite3.connect(f"{legacy_path.as_uri()}?mode=ro", uri=True, timeout=15)
+        source.row_factory = sqlite3.Row
+        migrated = 0
+        try:
+            tables = {
+                str(row[0]) for row in source.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            if "feature_jobs" not in tables:
+                self.set_meta(marker, "complete")
+                return 0
+            old_rows = source.execute("SELECT * FROM feature_jobs").fetchall()
+            now = datetime.now(UTC).isoformat()
+            with self._lock:
+                self._db.execute("BEGIN IMMEDIATE")
+                try:
+                    for row in old_rows:
+                        data = dict(row)
+                        platform = str(data.get("platform") or "")
+                        media_id = str(data.get("media_id") or "")
+                        if not platform or not media_id:
+                            continue
+                        old_status = str(data.get("status") or "deferred")
+                        # In-flight states belong to a process that used the old
+                        # database. Requeue them; they are not completed evidence.
+                        status = "deferred" if old_status in {
+                            "queued", "downloading", "extracting"
+                        } else old_status
+                        existing = self._db.execute(
+                            "SELECT status FROM feature_jobs WHERE platform=? AND media_id=?",
+                            (platform, media_id),
+                        ).fetchone()
+                        if existing and existing["status"] == "completed":
+                            continue
+                        if existing and status != "completed":
+                            continue
+                        self._db.execute(
+                            """INSERT INTO feature_jobs(
+                                platform,media_id,canonical_url,status,attempts,media_sha256,
+                                commit_sha,local_output_dir,files_json,last_error,created_at,
+                                updated_at,completed_at,lease_owner,lease_expires_at
+                            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL)
+                            ON CONFLICT(platform,media_id) DO UPDATE SET
+                                canonical_url=excluded.canonical_url,
+                                status=excluded.status,
+                                attempts=MAX(feature_jobs.attempts,excluded.attempts),
+                                media_sha256=COALESCE(excluded.media_sha256,feature_jobs.media_sha256),
+                                commit_sha=COALESCE(excluded.commit_sha,feature_jobs.commit_sha),
+                                local_output_dir=COALESCE(excluded.local_output_dir,feature_jobs.local_output_dir),
+                                files_json=CASE WHEN excluded.status='pending_publish'
+                                    THEN excluded.files_json ELSE feature_jobs.files_json END,
+                                last_error=excluded.last_error,
+                                updated_at=excluded.updated_at,
+                                completed_at=COALESCE(feature_jobs.completed_at,excluded.completed_at),
+                                lease_owner=NULL,lease_expires_at=NULL""",
+                            (
+                                platform, media_id, str(data.get("canonical_url") or ""),
+                                status, int(data.get("attempts") or 0),
+                                data.get("media_sha256"), data.get("commit_sha"),
+                                data.get("local_output_dir"), data.get("files_json"),
+                                ("Recovered an in-flight item from the legacy ledger; eligible for retry."
+                                 if old_status in {"queued", "downloading", "extracting"}
+                                 else data.get("last_error")),
+                                str(data.get("created_at") or now), now,
+                                data.get("completed_at") or (now if status == "completed" else None),
+                            ),
+                        )
+                        migrated += 1
+                    if "feature_meta" in tables:
+                        for meta_row in source.execute("SELECT key,value FROM feature_meta").fetchall():
+                            self._db.execute(
+                                "INSERT OR IGNORE INTO feature_meta(key,value) VALUES(?,?)",
+                                (str(meta_row[0]), str(meta_row[1])),
+                            )
+                    self._db.execute(
+                        "INSERT INTO feature_meta(key,value) VALUES(?,?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (marker, "complete"),
+                    )
+                    self._db.commit()
+                except Exception:
+                    self._db.rollback()
+                    raise
+        finally:
+            source.close()
+        return migrated
+
+    def seed_local_manifests(self, output_root: Path) -> int:
+        """Recover completed local jobs from valid manifests when an old SQLite file is gone."""
+        root = output_root.expanduser().resolve()
+        marker = f"local_manifest_scan:{root}"
+        if self.get_meta(marker) == "complete":
+            return 0
+        seeded = 0
+        for manifest_path in root.glob("*/*/local-run-manifest.json"):
+            try:
+                payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if (
+                not isinstance(payload, dict)
+                or payload.get("schema_version") != "shortslm.local-feature-manifest.v1"
+            ):
+                continue
+            platform = str(payload.get("platform") or "")
+            media_id = str(payload.get("media_id") or "")
+            canonical_url = str(payload.get("canonical_url") or "")
+            if (
+                platform not in {"youtube", "instagram"}
+                or not media_id
+                or manifest_path.parent.name != media_id
+                or manifest_path.parent.parent.name != platform
+                or not canonical_url
+            ):
+                continue
+            now = datetime.now(UTC).isoformat()
+            with self._lock, self._db:
+                self._db.execute(
+                    """INSERT INTO feature_jobs(
+                        platform,media_id,canonical_url,status,attempts,
+                        local_output_dir,created_at,updated_at,completed_at
+                    ) VALUES(?,?,?,'completed',0,?,?,?,?)
+                    ON CONFLICT(platform,media_id) DO UPDATE SET
+                        canonical_url=excluded.canonical_url,
+                        status='completed',
+                        local_output_dir=excluded.local_output_dir,
+                        files_json=NULL,
+                        last_error=NULL,
+                        updated_at=excluded.updated_at,
+                        completed_at=COALESCE(feature_jobs.completed_at,excluded.completed_at),
+                        lease_owner=NULL,
+                        lease_expires_at=NULL""",
+                    (
+                        platform, media_id, canonical_url,
+                        str(manifest_path.parent.resolve()), now, now, now,
+                    ),
+                )
+            seeded += 1
+        self.set_meta(marker, "complete")
+        return seeded
+
+    def claim_batch(
+        self,
+        inventory: list[URLItem],
+        *,
+        limit: int,
+        lease_owner: str,
+        retry_failed: bool,
+        rebuild_completed: bool = False,
+        lease_seconds: int = 120,
+    ) -> tuple[list[URLItem], dict[str, int]]:
+        """Atomically reserve only unseen/retryable IDs; completed IDs are immutable skips."""
+        now = datetime.now(UTC)
+        now_iso = now.isoformat()
+        expires = (now + timedelta(seconds=lease_seconds)).isoformat()
+        selected: list[URLItem] = []
+        stats = {"completed": 0, "failed": 0, "active": 0, "claimed": 0}
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._db.execute(
+                    """SELECT platform,media_id,status,lease_expires_at
+                    FROM feature_jobs"""
+                ).fetchall()
+                states = {
+                    (str(row["platform"]), str(row["media_id"])): row
+                    for row in rows
+                }
+                for item in inventory:
+                    current = states.get(item.key)
+                    if rebuild_completed and (
+                        current is None or str(current["status"]) != "completed"
+                    ):
+                        continue
+                    if current is not None:
+                        status = str(current["status"])
+                        if status == "completed" and not rebuild_completed:
+                            stats["completed"] += 1
+                            continue
+                        if status == "pending_publish":
+                            stats["active"] += 1
+                            continue
+                        if status == "failed" and not retry_failed:
+                            stats["failed"] += 1
+                            continue
+                        if status in {"queued", "downloading", "extracting"}:
+                            lease_until = str(current["lease_expires_at"] or "")
+                            if lease_until and lease_until > now_iso:
+                                stats["active"] += 1
+                                continue
+                    self._db.execute(
+                        """INSERT INTO feature_jobs(
+                            platform,media_id,canonical_url,status,attempts,created_at,
+                            updated_at,lease_owner,lease_expires_at
+                        ) VALUES(?,?,?,'queued',1,?,?,?,?)
+                        ON CONFLICT(platform,media_id) DO UPDATE SET
+                            canonical_url=excluded.canonical_url,
+                            status='queued',
+                            attempts=feature_jobs.attempts+1,
+                            last_error=NULL,
+                            updated_at=excluded.updated_at,
+                            lease_owner=excluded.lease_owner,
+                            lease_expires_at=excluded.lease_expires_at""",
+                        (item.platform,item.media_id,item.url,now_iso,now_iso,lease_owner,expires),
+                    )
+                    selected.append(item)
+                    if len(selected) >= limit:
+                        break
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+        stats["claimed"] = len(selected)
+        return selected, stats
+
+    def heartbeat_claims(self, lease_owner: str, lease_seconds: int = 120) -> int:
+        now = datetime.now(UTC)
+        with self._lock, self._db:
+            cursor = self._db.execute(
+                """UPDATE feature_jobs SET lease_expires_at=?,updated_at=?
+                WHERE lease_owner=? AND status IN ('queued','downloading','extracting')""",
+                ((now + timedelta(seconds=lease_seconds)).isoformat(), now.isoformat(), lease_owner),
+            )
+            return int(cursor.rowcount)
+
+    def release_claims(self, lease_owner: str) -> int:
+        now = datetime.now(UTC).isoformat()
+        with self._lock, self._db:
+            cursor = self._db.execute(
+                """UPDATE feature_jobs SET status='deferred',
+                    last_error='Released unfinished claim at the end of the run.',
+                    lease_owner=NULL,lease_expires_at=NULL,updated_at=?
+                WHERE lease_owner=? AND status IN ('queued','downloading','extracting')""",
+                (now, lease_owner),
+            )
+            return int(cursor.rowcount)
 
     def get_meta(self, key: str) -> str | None:
         with self._lock:
@@ -238,7 +493,8 @@ class LocalFeatureStore:
                     ON CONFLICT(platform,media_id) DO UPDATE SET
                         status='completed',files_json=NULL,local_output_dir=NULL,last_error=NULL,
                         updated_at=excluded.updated_at,
-                        completed_at=COALESCE(feature_jobs.completed_at,excluded.completed_at)""",
+                        completed_at=COALESCE(feature_jobs.completed_at,excluded.completed_at),
+                        lease_owner=NULL,lease_expires_at=NULL""",
                     (item.platform, item.media_id, item.url, now, now, now),
                 )
         if old_output:
@@ -263,9 +519,13 @@ class LocalFeatureStore:
         now = datetime.now(UTC).isoformat()
         with self._lock, self._db:
             self._db.execute(
-                """UPDATE feature_jobs SET status=?,last_error=?,updated_at=?
+                """UPDATE feature_jobs SET status=?,last_error=?,updated_at=?,
+                    lease_owner=CASE WHEN ? IN ('queued','downloading','extracting')
+                        THEN lease_owner ELSE NULL END,
+                    lease_expires_at=CASE WHEN ? IN ('queued','downloading','extracting')
+                        THEN lease_expires_at ELSE NULL END
                 WHERE platform=? AND media_id=?""",
-                (status, error, now, item.platform, item.media_id),
+                (status,error,now,status,status,item.platform,item.media_id),
             )
 
     def set_pending_publish(
@@ -276,7 +536,8 @@ class LocalFeatureStore:
         with self._lock, self._db:
             self._db.execute(
                 """UPDATE feature_jobs SET status='pending_publish',media_sha256=?,
-                    local_output_dir=?,files_json=?,last_error=NULL,updated_at=?
+                    local_output_dir=?,files_json=?,last_error=NULL,updated_at=?,
+                    lease_owner=NULL,lease_expires_at=NULL
                 WHERE platform=? AND media_id=?""",
                 (media_sha256, str(output_dir.resolve()), files_json, now, item.platform, item.media_id),
             )
@@ -293,7 +554,8 @@ class LocalFeatureStore:
             self._db.execute(
                 """UPDATE feature_jobs SET status='completed',commit_sha=?,
                     files_json=NULL,last_error=NULL,
-                    updated_at=?,completed_at=? WHERE platform=? AND media_id=?""",
+                    updated_at=?,completed_at=?,lease_owner=NULL,lease_expires_at=NULL
+                WHERE platform=? AND media_id=?""",
                 (commit_sha, now, now, item.platform, item.media_id),
             )
 
@@ -304,7 +566,8 @@ class LocalFeatureStore:
             self._db.execute(
                 """UPDATE feature_jobs SET status='completed',commit_sha=NULL,
                     local_output_dir=?,files_json=NULL,last_error=NULL,
-                    updated_at=?,completed_at=? WHERE platform=? AND media_id=?""",
+                    updated_at=?,completed_at=?,lease_owner=NULL,lease_expires_at=NULL
+                    WHERE platform=? AND media_id=?""",
                 (str(output_dir.resolve()), now, now, item.platform, item.media_id),
             )
 
@@ -845,6 +1108,33 @@ def build_vlm_annotation_template(
     }
 
 
+def _probe_asr_cuda_runtime() -> tuple[bool, list[str]]:
+    """Verify the CUDA/cuDNN shared libraries required by Faster-Whisper."""
+    if os.name == "nt":
+        import ctypes
+
+        loader = getattr(ctypes, "WinDLL", ctypes.CDLL)
+        required = ("cublas64_12.dll", "cudnn64_9.dll")
+        missing: list[str] = []
+        for library in required:
+            try:
+                loader(library)
+            except OSError:
+                missing.append(library)
+        return not missing, missing
+
+    import ctypes
+
+    required = ("libcublas.so.12", "libcudnn.so.9")
+    missing = []
+    for library in required:
+        try:
+            ctypes.CDLL(library)
+        except OSError:
+            missing.append(library)
+    return not missing, missing
+
+
 def detect_local_devices(
     device: str = "auto",
     ocr_device: str = "auto",
@@ -875,6 +1165,7 @@ def detect_local_devices(
         asr_cuda_count = int(ctranslate2.get_cuda_device_count())
     except Exception:
         pass
+    asr_cuda_runtime_available, asr_cuda_missing_libraries = _probe_asr_cuda_runtime()
     ocr_cuda_count = 0
     try:
         import paddle
@@ -882,7 +1173,8 @@ def detect_local_devices(
             ocr_cuda_count = int(paddle.device.cuda.device_count())
     except Exception:
         pass
-    asr_device = "cpu" if device == "cpu" or asr_cuda_count < 1 else "cuda"
+    asr_cuda_available = asr_cuda_count > 0 and asr_cuda_runtime_available
+    asr_device = "cuda" if device != "cpu" and asr_cuda_available else "cpu"
     if ocr_device == "cpu":
         ocr_prefer_gpu = False
     elif ocr_device == "cuda":
@@ -896,11 +1188,40 @@ def detect_local_devices(
         "gpu_name": gpu_name,
         "gpu_memory_mb": gpu_memory_mb,
         "asr_cuda_count": asr_cuda_count,
+        "asr_cuda_available": asr_cuda_available,
+        "asr_cuda_missing_libraries": asr_cuda_missing_libraries,
         "asr_device": asr_device,
+        "asr_device_reason": (
+            "CUDA 12/cuDNN runtime libraries and CTranslate2 device are available."
+            if asr_device == "cuda"
+            else (
+                "CUDA was explicitly disabled."
+                if device == "cpu"
+                else (
+                    "CTranslate2 reports no CUDA device."
+                    if asr_cuda_count < 1
+                    else "Missing Faster-Whisper runtime libraries: "
+                    + ", ".join(asr_cuda_missing_libraries)
+                )
+            )
+        ),
         "ocr_cuda_count": ocr_cuda_count,
         "ocr_device": "cuda" if ocr_prefer_gpu else "cpu",
         "ocr_prefer_gpu": ocr_prefer_gpu,
     }
+
+
+def _find_project_root() -> Path:
+    """Locate the ShortsLM checkout independently of the feature-output drive."""
+    candidates = [Path.cwd().resolve(), Path(__file__).resolve()]
+    for candidate in candidates:
+        for parent in (candidate, *candidate.parents):
+            if (
+                (parent / "pyproject.toml").is_file()
+                and (parent / "src" / "shorts_intelligence").is_dir()
+            ):
+                return parent
+    return Path.cwd().resolve()
 
 
 def _remove_local_tree(path: Path, *, attempts: int = 3) -> bool:
@@ -934,10 +1255,11 @@ def _should_process_item(
     retry_failed: bool,
     reprocess_completed: bool,
     pending_publish: bool,
+    rebuild_completed: bool = False,
 ) -> bool:
     if pending_publish or item_status == "pending_publish":
         return False
-    if item_status == "completed" and not reprocess_completed:
+    if item_status == "completed" and not rebuild_completed:
         return False
     return not (item_status == "failed" and not retry_failed)
 
@@ -1059,6 +1381,7 @@ class LocalFeatureRunner:
         output_dir: Path | None = None, ocr_device: str = "auto",
         retry_failed: bool = False,
         reprocess_completed: bool = False,
+        rebuild_completed: bool = False,
         instagram_session_username: str | None = None,
         instagram_session_file: Path | None = None, dry_run: bool = False,
     ):
@@ -1091,6 +1414,9 @@ class LocalFeatureRunner:
         self.ocr_max_frames = ocr_max_frames
         self.retry_failed = retry_failed
         self.reprocess_completed = reprocess_completed
+        self.rebuild_completed = rebuild_completed
+        if self.rebuild_completed and not self.local_only:
+            raise ValueError("--rebuild-completed is available only with --local-only.")
         self.instagram_session_username = instagram_session_username
         self.instagram_session_file = instagram_session_file
         self.dry_run = dry_run
@@ -1103,13 +1429,30 @@ class LocalFeatureRunner:
             if token and not self.local_only else None
         )
         self.store = LocalFeatureStore(self.state_db)
+        self.lease_owner = uuid.uuid4().hex
+        self.legacy_rows_migrated = 0
+        self.seeded_local_manifests = 0
+        if self.local_only:
+            legacy_candidates = [
+                self.output_dir / ".shortslm" / "local_features_v4_1_4.sqlite3",
+                self.output_dir / ".shortslm" / "local_features.sqlite3",
+            ]
+            for legacy_path in legacy_candidates:
+                if legacy_path.resolve() != self.state_db and legacy_path.is_file():
+                    self.legacy_rows_migrated += self.store.import_legacy_database(legacy_path)
+            self.seeded_local_manifests = self.store.seed_local_manifests(self.output_dir)
         self.gpu_semaphore = Semaphore(1)
         self.ledger = StageLedger(self.state_root / "fe_v4_stage_ledger.sqlite3")
 
     def close(self) -> None:
         try:
-            for output_dir, backup_dir in list(self._reprocess_backups.values()):
+            for key, (output_dir, backup_dir) in list(self._reprocess_backups.items()):
                 _restore_local_output(output_dir, backup_dir)
+                if output_dir.is_dir():
+                    self.store.mark_local_completed(
+                        URLItem(key[0], key[1], ""),
+                        output_dir,
+                    )
             self._reprocess_backups.clear()
             self.store.close()
         finally:
@@ -1127,6 +1470,10 @@ class LocalFeatureRunner:
         previous = self._reprocess_backups.pop(item.key, None)
         if previous is not None:
             _restore_local_output(*previous)
+            if previous[0].is_dir():
+                # A failed rebuild must not demote an intact previous bundle to
+                # a failed/new status; preserve the original completed-ID state.
+                self.store.mark_local_completed(item, previous[0])
 
     def _discard_existing_output_backup(self, item: URLItem) -> None:
         previous = self._reprocess_backups.pop(item.key, None)
@@ -1405,6 +1752,18 @@ class LocalFeatureRunner:
             f"ASR={self.devices['asr_device']} | "
             f"OCR={'cuda' if self.devices['ocr_prefer_gpu'] else 'cpu'}"
         )
+        if self.devices["asr_device"] == "cpu" and self.devices.get("asr_cuda_missing_libraries"):
+            console.print(
+                "[yellow]Faster-Whisper CUDA unavailable; using CPU because these runtime "
+                "libraries could not be loaded: "
+                + ", ".join(self.devices["asr_cuda_missing_libraries"])
+                + ".[/yellow]"
+            )
+        if self.reprocess_completed:
+            console.print(
+                "[yellow]--reprocess-completed is deprecated and ignored. "
+                "Completed video IDs remain excluded permanently by the local ledger.[/yellow]"
+            )
         console.print(
             f"[bold]Parallelism:[/bold] downloads={self.download_workers} | "
             f"feature jobs={self.feature_workers} | GPU inference concurrency=1"
@@ -1432,7 +1791,7 @@ class LocalFeatureRunner:
         current_states = self.store.states()
         skipped_completed = sum(
             1 for item in inventory
-            if current_states.get(item.key) == "completed" and not self.reprocess_completed
+            if current_states.get(item.key) == "completed" and not self.rebuild_completed
         )
         skipped_failed = sum(
             1 for item in inventory
@@ -1442,52 +1801,108 @@ class LocalFeatureRunner:
             (row["platform"], row["media_id"])
             for row in self.store.pending_publications()
         }
-        selected: list[URLItem] = []
+        proposed: list[URLItem] = []
         for item in inventory:
             item_status = current_states.get(item.key)
-            if not _should_process_item(
+            if self.rebuild_completed:
+                if item_status != "completed":
+                    continue
+            elif not _should_process_item(
                 item_status,
                 retry_failed=self.retry_failed,
-                reprocess_completed=self.reprocess_completed,
+                reprocess_completed=False,
                 pending_publish=item.key in pending_keys,
             ):
                 continue
             if (
                 remote_tree_truncated
                 and self.publisher is not None
-                and not self.reprocess_completed
-                and len(selected) < self.limit
+                and not self.rebuild_completed
+                and len(proposed) < self.limit
                 and self.publisher.has_feature(item.platform, item.media_id)
             ):
                 self.store.seed_remote_completed(item)
                 skipped_completed += 1
                 continue
-            selected.append(item)
-            if len(selected) >= self.limit:
+            proposed.append(item)
+            if (
+                remote_tree_truncated
+                and self.publisher is not None
+                and len(proposed) >= self.limit
+            ):
                 break
 
         if self.dry_run:
-            console.print(f"[bold green]Dry run:[/bold green] next batch = {len(selected):,} uncompleted unique videos.")
-            for item in selected[:20]:
+            preview = proposed[:self.limit]
+            mode = "completed feature bundles to rebuild" if self.rebuild_completed else "new unique videos"
+            console.print(
+                f"[bold green]Dry run:[/bold green] next batch = {len(preview):,} {mode}."
+            )
+            for item in preview[:20]:
                 console.print(f"  {item.platform}: {item.media_id}  {item.url}")
             return {
-                "inventory": len(inventory), "skipped_completed": skipped_completed,
+                "inventory": len(inventory),
+                "skipped_completed": skipped_completed,
                 "skipped_failed": skipped_failed,
-                "selected": len(selected), "dry_run": True,
+                "selected": len(preview),
+                "dry_run": True,
+                "state_database": str(self.state_db),
+                "rebuild_completed": self.rebuild_completed,
             }
+
+        selected, claim_stats = self.store.claim_batch(
+            proposed,
+            limit=self.limit,
+            lease_owner=self.lease_owner,
+            retry_failed=self.retry_failed,
+            rebuild_completed=self.rebuild_completed,
+        )
+        skipped_completed += claim_stats["completed"]
+        skipped_failed += claim_stats["failed"]
         if not selected:
-            console.print("[green]No new unique URLs remain in the source lists.[/green]")
+            if self.rebuild_completed:
+                console.print("[green]No completed feature bundles remain in this input inventory to rebuild.[/green]")
+            else:
+                console.print(
+                    "[green]No new URLs were claimable.[/green] "
+                    f"Completed skipped: {skipped_completed:,}; "
+                    f"already claimed by another run: {claim_stats['active']:,}.",
+                )
             return {
-                "inventory": len(inventory), "skipped_completed": skipped_completed,
-                "selected": 0, "completed_this_run": recovered,
+                "inventory": len(inventory),
+                "skipped_completed": skipped_completed,
+                "skipped_failed": skipped_failed,
+                "selected": 0,
+                "completed_this_run": recovered,
                 "pending_publish_failures": pending_failures,
                 "failed_or_pending_this_run": pending_failures,
+                "state_database": str(self.state_db),
+                "rebuild_completed": self.rebuild_completed,
             }
 
-        for item in selected:
-            self._backup_existing_output(item)
-            self.store.queue(item)
+        if self.rebuild_completed:
+            console.print(
+                f"[yellow]Rebuilding {len(selected):,} completed feature bundle(s) only. "
+                "No new or unfinished URLs are included in this mode.[/yellow]"
+            )
+        if self.reprocess_completed:
+            console.print(
+                "[yellow]Ignoring --reprocess-completed: completed media IDs are immutable "
+                "in normal batch mode. Use --rebuild-completed for an explicit local-only refresh.[/yellow]"
+            )
+        if self.legacy_rows_migrated:
+            console.print(
+                f"[green]Migrated {self.legacy_rows_migrated:,} legacy rows into the "
+                f"project-local ledger: {self.state_db}[/green]"
+            )
 
+        if self.rebuild_completed:
+            try:
+                for item in selected:
+                    self._backup_existing_output(item)
+            except Exception:
+                self.store.release_claims(self.lease_owner)
+                raise
         results_queue: Queue[Any] = Queue(maxsize=max(2, self.feature_workers * 2))
         stop_producer = Event()
         producer_done = Event()
@@ -1513,13 +1928,15 @@ class LocalFeatureRunner:
         pending: dict[Future[tuple[dict[str, Any], Path]], tuple[URLItem, Path]] = {}
         download_finished = False
         completed_this_run = recovered
+        rebuilt_this_run = 0
         failures = pending_failures
         deferred_downloads = 0
         uploaded_bytes = 0
         started = time.monotonic()
+        last_heartbeat = started
 
         def handle_finished(done_futures: Iterable[Future[tuple[dict[str, Any], Path]]]) -> None:
-            nonlocal completed_this_run, failures, uploaded_bytes
+            nonlocal completed_this_run, rebuilt_this_run, failures, uploaded_bytes
             for future in done_futures:
                 item, download_dir = pending.pop(future)
                 try:
@@ -1549,8 +1966,8 @@ class LocalFeatureRunner:
                             "canonical_url": item.url,
                             "media_sha256": record.get("media", {}).get("sha256"),
                             "created_at": datetime.now(UTC).isoformat(),
-                            "feature_engine_version": "4.2.0",
-                            "runner_version": "4.2.0",
+                            "feature_engine_version": "4.2.3",
+                            "runner_version": "4.2.3",
                             "artifacts": sorted(set(local_files + [feature_name])),
                             "training_views_directory": "training_views",
                             "source_media_retained": False,
@@ -1585,6 +2002,8 @@ class LocalFeatureRunner:
                             f"| output={output_dir}"
                         )
                         completed_this_run += 1
+                        if self.rebuild_completed:
+                            rebuilt_this_run += 1
                         continue
                     self.store.set_pending_publish(item, str(record["media"]["sha256"]), output_dir, files)
                     try:
@@ -1647,6 +2066,10 @@ class LocalFeatureRunner:
         try:
             with feature_pool:
                 while not download_finished or pending:
+                    now = time.monotonic()
+                    if now - last_heartbeat >= 20:
+                        self.store.heartbeat_claims(self.lease_owner, lease_seconds=120)
+                        last_heartbeat = now
                     if len(pending) >= self.feature_workers:
                         done, _ = wait(tuple(pending), return_when=FIRST_COMPLETED, timeout=0.35)
                         if done:
@@ -1719,16 +2142,25 @@ class LocalFeatureRunner:
                 if error is None:
                     _media, download_dir = downloaded
                     shutil.rmtree(download_dir, ignore_errors=True)
+            released = self.store.release_claims(self.lease_owner)
+            if released:
+                console.print(
+                    f"[yellow]Released {released:,} unfinished URL claims for safe retry.[/yellow]"
+                )
 
         elapsed = time.monotonic() - started
         report = {
             "schema_version": "shortslm.local-feature-run.v1",
-            "runner_version": "4.2.0",
-            "feature_engine_version": "4.2.0",
+            "runner_version": "4.2.3",
+            "feature_engine_version": "4.2.3",
             "input_dir": str(self.input_dir.resolve()),
             "mode": "local_only" if self.local_only else "github_publish",
             "output_directory": str(self.output_dir) if self.local_only else None,
-            "reprocess_completed": self.reprocess_completed,
+            "completed_ids_are_immutable_in_normal_runs": True,
+            "legacy_reprocess_flag_ignored": self.reprocess_completed,
+            "rebuild_completed_mode": self.rebuild_completed,
+            "legacy_rows_migrated": self.legacy_rows_migrated,
+            "existing_output_manifests_seeded": self.seeded_local_manifests,
             "destination_repo": self.publisher.repository if self.publisher else None,
             "destination_branch": self.publisher.branch if self.publisher else None,
             "destination_prefix": self.destination_prefix if self.publisher else None,
@@ -1741,16 +2173,32 @@ class LocalFeatureRunner:
             "download_workers": self.download_workers,
             "feature_workers": self.feature_workers,
             "devices": self.devices,
+            "state_migration": {
+                "legacy_rows_migrated": self.legacy_rows_migrated,
+                "existing_output_manifests_seeded": self.seeded_local_manifests,
+                "completed_ids_immutable": True,
+                "atomic_claim_leases_seconds": 120,
+            },
             "inference_runtime": {
                 "asr_worker": "persistent_faster_whisper_only_worker",
+                "asr_alignment": "segment_only_word_timestamps_disabled",
                 "asr_timeout_seconds": self.asr_timeout_seconds,
+                "asr_device_reason": self.devices.get("asr_device_reason"),
                 "asr_model": self.asr_model,
-                "ocr_cache": "process_wide_ppocrv6_small_onnxruntime",
-                "ocr_engine": "onnxruntime",
-                "ocr_cpu_threads": "adaptive-4-to-6",
-                "ocr_inter_op_threads": 1,
-                "ocr_execution_mode": "sequential",
-                "ocr_graph_optimization": "ORT_ENABLE_ALL",
+                "ocr_cache": "process_wide_ppocrv6_small_detector_ppocrv5_script_recognizers",
+                "ocr_engine": (
+                    "paddle-static-gpu"
+                    if self.devices["ocr_prefer_gpu"] else "onnxruntime-cpu"
+                ),
+                "ocr_device": self.devices["ocr_device"],
+                "ocr_cpu_threads": "adaptive-4-to-6" if not self.devices["ocr_prefer_gpu"] else None,
+                "ocr_inter_op_threads": 1 if not self.devices["ocr_prefer_gpu"] else None,
+                "ocr_execution_mode": (
+                    "sequential" if not self.devices["ocr_prefer_gpu"] else "paddle-static"
+                ),
+                "ocr_graph_optimization": (
+                    "ORT_ENABLE_ALL" if not self.devices["ocr_prefer_gpu"] else None
+                ),
                 "ocr_frame_limit": self.ocr_max_frames,
                 "visual_sampling_fps": 2.0,
                 "visual_sampling_max_frames": 180,
@@ -1768,7 +2216,11 @@ class LocalFeatureRunner:
             },
             "elapsed_seconds": round(elapsed, 2),
             "new_videos_published": 0 if self.local_only else max(0, completed_this_run - recovered),
-            "new_videos_saved_locally": max(0, completed_this_run - recovered) if self.local_only else 0,
+            "new_videos_saved_locally": (
+                max(0, completed_this_run - recovered - rebuilt_this_run)
+                if self.local_only and not self.rebuild_completed else 0
+            ),
+            "rebuilt_videos_saved_locally": rebuilt_this_run,
             "videos_per_hour": round(max(0, completed_this_run - recovered) / (elapsed / 3600), 2) if elapsed > 0 else 0.0,
             "average_seconds_per_selected_video": round(elapsed / max(1, len(selected)), 2),
             "uploaded_artifact_bytes": uploaded_bytes,
@@ -1984,8 +2436,8 @@ def run_local_features(
     platform: Literal["all", "instagram", "youtube"] = typer.Option("all", "--platform"),
     download_workers: int = typer.Option(4, "--download-workers", min=1, max=16),
     feature_workers: int = typer.Option(2, "--feature-workers", min=1, max=4),
-    state_db: Path = typer.Option(Path(".shortslm/local_features_v4_1_4.sqlite3"), "--state-db"),
-    work_dir: Path = typer.Option(Path(".shortslm/local_feature_work_v4_1_4"), "--work-dir"),
+    state_db: Path = typer.Option(Path(".shortslm/local_features.sqlite3"), "--state-db"),
+    work_dir: Path = typer.Option(Path(".shortslm/work"), "--work-dir"),
     local_only: bool = typer.Option(
         False, "--local-only",
         help="Never contact GitHub; retain all generated feature artifacts on this computer.",
@@ -2033,7 +2485,11 @@ def run_local_features(
     ),
     reprocess_completed: bool = typer.Option(
         False, "--reprocess-completed",
-        help="Re-download and rebuild feature outputs for URLs already marked completed.",
+        help="Deprecated compatibility flag; completed media IDs are skipped.",
+    ),
+    rebuild_completed: bool = typer.Option(
+        False, "--rebuild-completed",
+        help="Local-only one-time refresh of already completed IDs; does not select new URLs.",
     ),
     dry_run: bool = typer.Option(False, "--dry-run"),
 ) -> None:
@@ -2056,10 +2512,11 @@ def run_local_features(
     if local_only:
         output_dir = output_dir.expanduser().resolve()
         output_dir.mkdir(parents=True, exist_ok=True)
-        default_state = Path(".shortslm/local_features_v4_1_4.sqlite3")
-        default_work = Path(".shortslm/local_feature_work_v4_1_4")
+        project_root = _find_project_root()
+        default_state = Path(".shortslm/local_features.sqlite3")
+        default_work = Path(".shortslm/work")
         if state_db == default_state:
-            state_db = output_dir / ".shortslm" / "local_features_v4_1_4.sqlite3"
+            state_db = project_root / ".shortslm" / "local_features.sqlite3"
         if work_dir == default_work:
             work_dir = output_dir / ".work"
     for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
@@ -2080,6 +2537,7 @@ def run_local_features(
             ocr_device=ocr_device,
             retry_failed=retry_failed,
             reprocess_completed=reprocess_completed,
+            rebuild_completed=rebuild_completed,
             instagram_session_username=instagram_session_username,
             instagram_session_file=instagram_session_file, dry_run=dry_run,
         )
@@ -2100,11 +2558,13 @@ def run_local_features(
 @features_app.command("status")
 def local_feature_status(
     state_db: Path = typer.Option(
-        Path(r"F:\Personal features\ShortsLM-Personal-Features\personal_pilot\Local features\.shortslm\local_features_v4_1_4.sqlite3"),
+        Path(".shortslm/local_features.sqlite3"),
         "--state-db",
     ),
 ) -> None:
     """Show local completion and pending-upload counts."""
+    if state_db == Path(".shortslm/local_features.sqlite3"):
+        state_db = _find_project_root() / ".shortslm" / "local_features.sqlite3"
     store = LocalFeatureStore(state_db)
     try:
         table = Table(title="ShortsLM local feature ledger")

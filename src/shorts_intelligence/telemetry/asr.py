@@ -182,7 +182,7 @@ def _transcribe_audio_inline(
     def run_pass(vad_filter: bool):
         iterator, info = engine.transcribe(
             str(audio_path), language=language, task="transcribe", beam_size=3,
-            vad_filter=vad_filter, word_timestamps=True,
+            vad_filter=vad_filter, word_timestamps=False,
             condition_on_previous_text=False, temperature=0.0,
         )
         return list(iterator), info
@@ -324,7 +324,7 @@ def _persistent_transcription_worker(connection: Any) -> None:
             task="transcribe",
             beam_size=3,
             vad_filter=vad_filter,
-            word_timestamps=True,
+            word_timestamps=False,
             condition_on_previous_text=False,
             temperature=0.0,
         )

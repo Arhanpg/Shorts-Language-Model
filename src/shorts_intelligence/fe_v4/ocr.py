@@ -1,4 +1,4 @@
-"""Frame sampling and OCR feature extraction for ShortsLM-FE v4.2.0."""
+"""Frame sampling and script-aware OCR feature extraction for ShortsLM-FE v4.2.3."""
 from __future__ import annotations
 
 import math
@@ -12,66 +12,146 @@ import numpy as np
 from shorts_intelligence.schemas import FrameEvidence
 from shorts_intelligence.telemetry.ocr import _normalized_box_union_area, run_ocr
 
-# Normalize spoken-language metadata to a stable language/script hint. The
-# inference runtime intentionally uses one shared PP-OCRv6 small multilingual
-# detector/recognizer profile instead of loading a server model per language.
-# Do not map Kannada (kn) to "ka": that PaddleOCR code is Georgian. These are
-# metadata hints, not a promise that on-screen text uses the spoken language.
-_LANGUAGE_HINTS: dict[str, str] = {
-    "en": "en", "english": "en",
-    "pt": "pt", "portuguese": "pt",
-    "id": "id", "indonesian": "id",
-    "es": "es", "spanish": "es",
-    "th": "th", "thai": "th",
-    "ta": "ta", "tamil": "ta",
-    "te": "te", "telugu": "te",
-    "ur": "arabic", "urdu": "arabic",
-    "sd": "arabic", "sindhi": "arabic",
-    # Map the known Devanagari languages to one common metadata/script hint;
-    # this does not select a separate recognizer or reclassify the spoken language.
-    "hi": "hi", "hindi": "hi",
-    "mr": "hi", "marathi": "hi",
-    "sa": "hi", "sanskrit": "hi",
-    "ne": "hi", "nepali": "hi",
-    "mai": "hi", "maithili": "hi",
-    "bh": "hi", "bihari": "hi",
-    "bho": "hi", "bhojpuri": "hi",
-    "mag": "hi", "magahi": "hi",
-    "ang": "hi", "angika": "hi",
-    "bgc": "hi", "haryanvi": "hi",
-    "new": "hi", "newari": "hi",
-    "gom": "hi", "konkani": "hi",
+# OCR model routing uses the *visual-script recognizer*, not just a language hint.
+# PaddleOCR 3.7's PP-OCRv6 recognizer covers English, Chinese/Japanese and 46
+# Latin-script languages. The following documented PP-OCRv5/v3 recognizers are
+# selected explicitly for supported Indian and other non-Latin scripts.
+_LANGUAGE_ALIASES: dict[str, str] = {
+    "english": "en",
+    "portuguese": "pt",
+    "indonesian": "id",
+    "spanish": "es",
+    "french": "fr",
+    "german": "de",
+    "thai": "th",
+    "tamil": "ta",
+    "telugu": "te",
+    "kannada": "kn",
+    "hindi": "hi",
+    "marathi": "mr",
+    "sanskrit": "sa",
+    "nepali": "ne",
+    "maithili": "mai",
+    "bihari": "bh",
+    "bhojpuri": "bho",
+    "magahi": "mah",
+    "angika": "ang",
+    "haryanvi": "bgc",
+    "newari": "new",
+    "konkani": "gom",
+    "urdu": "ur",
+    "sindhi": "sd",
+    "arabic": "ar",
+    "russian": "ru",
+    "greek": "el",
+    "chinese": "ch",
+    "zh": "ch",
+    "zh-cn": "ch",
+    "zh-hans": "ch",
+    "traditional chinese": "chinese_cht",
+    "zh-tw": "chinese_cht",
+    "zh-hant": "chinese_cht",
+    "zh-hk": "chinese_cht",
+    "japanese": "japan",
+    "ja": "japan",
+    "korean": "ko",
+    "ko": "ko",
+}
+_PP_OCRV5_LATIN_LANGUAGES = {
+    "af", "az", "bs", "ca", "cs", "cy", "da", "de", "es", "et", "eu",
+    "fi", "fr", "ga", "gl", "hr", "hu", "id", "is", "it", "ku", "la",
+    "lb", "lt", "lv", "mi", "ms", "mt", "nl", "no", "oc", "pl", "pt",
+    "qu", "rm", "ro", "rs_latin", "sk", "sl", "sq", "sv", "sw", "tl",
+    "tr", "uz", "vi", "french", "german",
+}
+_LANGUAGE_RECOGNIZERS = {
+    "en": ("en_PP-OCRv5_mobile_rec", "PP-OCRv5_english"),
+    "ch": ("PP-OCRv5_mobile_rec", "PP-OCRv5_multilingual"),
+    "chinese_cht": ("PP-OCRv5_mobile_rec", "PP-OCRv5_multilingual"),
+    "japan": ("PP-OCRv5_mobile_rec", "PP-OCRv5_multilingual"),
+    "hi": ("devanagari_PP-OCRv5_mobile_rec", "PP-OCRv5_devanagari"),
+    "mr": ("devanagari_PP-OCRv5_mobile_rec", "PP-OCRv5_devanagari"),
+    "ne": ("devanagari_PP-OCRv5_mobile_rec", "PP-OCRv5_devanagari"),
+    "sa": ("devanagari_PP-OCRv5_mobile_rec", "PP-OCRv5_devanagari"),
+    "bh": ("devanagari_PP-OCRv5_mobile_rec", "PP-OCRv5_devanagari"),
+    "bho": ("devanagari_PP-OCRv5_mobile_rec", "PP-OCRv5_devanagari"),
+    "mai": ("devanagari_PP-OCRv5_mobile_rec", "PP-OCRv5_devanagari"),
+    "mah": ("devanagari_PP-OCRv5_mobile_rec", "PP-OCRv5_devanagari"),
+    "new": ("devanagari_PP-OCRv5_mobile_rec", "PP-OCRv5_devanagari"),
+    "gom": ("devanagari_PP-OCRv5_mobile_rec", "PP-OCRv5_devanagari"),
+    "ang": ("devanagari_PP-OCRv5_mobile_rec", "PP-OCRv5_devanagari"),
+    "bgc": ("devanagari_PP-OCRv5_mobile_rec", "PP-OCRv5_devanagari"),
+    "sck": ("devanagari_PP-OCRv5_mobile_rec", "PP-OCRv5_devanagari"),
+    "ta": ("ta_PP-OCRv5_mobile_rec", "PP-OCRv5_tamil"),
+    "te": ("te_PP-OCRv5_mobile_rec", "PP-OCRv5_telugu"),
+    # PaddleOCR explicitly documents the ka_PP-OCRv3_mobile_rec checkpoint for Kannada.
+    "kn": ("ka_PP-OCRv3_mobile_rec", "PP-OCRv3_kannada_review_required"),
+    "ur": ("arabic_PP-OCRv5_mobile_rec", "PP-OCRv5_arabic"),
+    "sd": ("arabic_PP-OCRv5_mobile_rec", "PP-OCRv5_arabic"),
+    "ar": ("arabic_PP-OCRv5_mobile_rec", "PP-OCRv5_arabic"),
+    "th": ("th_PP-OCRv5_mobile_rec", "PP-OCRv5_thai"),
+    "el": ("el_PP-OCRv5_mobile_rec", "PP-OCRv5_greek"),
+    "ru": ("cyrillic_PP-OCRv5_mobile_rec", "PP-OCRv5_cyrillic"),
+    "be": ("eslav_PP-OCRv5_mobile_rec", "PP-OCRv5_east_slavic"),
+    "ko": ("korean_PP-OCRv5_mobile_rec", "PP-OCRv5_korean"),
+}
+_UNSUPPORTED_INDIAN_LANGUAGES = {
+    "as", "asm", "assamese", "bn", "ben", "bengali", "gu", "guj", "gujarati",
+    "ml", "mal", "malayalam", "or", "ori", "odia", "oriya", "pa", "pan",
+    "punjabi", "pnb", "mni", "manipuri", "brx", "bodo", "doi", "dogri",
+    "ks", "kashmiri", "sat", "santali", "mni-meitei",
 }
 
 
 def resolve_ocr_language(
     source_language: str | None,
 ) -> tuple[str | None, str | None, str | None]:
-    """Normalize an ASR language hint while using one shared OCR model profile.
+    """Resolve the spoken-language hint to a verified local OCR recognizer.
 
-    Spoken language and on-screen text can differ. The hint is retained for
-    provenance/QA but does not cause per-language model initialization. Unknown
-    hints still use PP-OCRv6 small and are marked for human review.
+    ASR language is only a hint: visible text can use a different script or be
+    multilingual. Unknown/unsupported languages must not silently use an
+    unrelated recognizer.
     """
     if not source_language:
         return (
             None,
-            "PP-OCRv6_small",
-            "ASR language unavailable; the shared PP-OCRv6 small multilingual "
-            "recognizer is used. Review visible text for script-specific misses.",
+            "PP-OCRv5_multilingual",
+            "ASR language unavailable; PP-OCRv5 mobile general recognizer covers "
+            "Simplified/Traditional Chinese, English and Japanese. Other scripts may be missed; "
+            "review visible text manually.",
         )
+
     key = source_language.strip().casefold().replace("_", "-")
-    if key in _LANGUAGE_HINTS:
-        language = _LANGUAGE_HINTS[key]
-        return language, "PP-OCRv6_small", None
     short_key = key.split("-", 1)[0]
-    if short_key in _LANGUAGE_HINTS:
-        language = _LANGUAGE_HINTS[short_key]
-        return language, "PP-OCRv6_small", None
-    return None, "PP-OCRv6_small", (
-        f"ASR language {source_language!r} has no language-specific OCR route; "
-        "the shared PP-OCRv6 small multilingual recognizer is used. "
-        "Visible-text script coverage is not guaranteed; human review is recommended."
+    language = _LANGUAGE_ALIASES.get(key, _LANGUAGE_ALIASES.get(short_key, short_key))
+
+    if language in _LANGUAGE_RECOGNIZERS:
+        _model, profile = _LANGUAGE_RECOGNIZERS[language]
+        note = (
+            "Recognizer selected from the ASR spoken-language hint only; "
+            "on-screen text may use another or multiple scripts. Human-review "
+            "OCR spans before using them as labels."
+        )
+        return language, profile, note
+
+    if language in _PP_OCRV5_LATIN_LANGUAGES:
+        return language, "PP-OCRv5_latin", (
+            "PP-OCRv5 Latin recognizer selected from the ASR spoken-language hint; "
+            "on-screen text may use another or multiple scripts. Human-review "
+            "OCR spans before using them as labels."
+        )
+
+    if key in _UNSUPPORTED_INDIAN_LANGUAGES or short_key in _UNSUPPORTED_INDIAN_LANGUAGES:
+        return None, "UNSUPPORTED", (
+            f"Local PaddleOCR has no verified scene-text recognizer for "
+            f"{source_language!r}. OCR was not run rather than substituting an "
+            "unrelated script model. Keep this clip out of OCR-dependent training "
+            "until a validated local model is added."
+        )
+
+    return None, "UNSUPPORTED", (
+        f"Language {source_language!r} has no verified local recognizer route. "
+        "OCR was not run to avoid silently returning text from an unrelated script."
     )
 
 
@@ -216,8 +296,30 @@ def extract_ocr_features(
     source_language: str | None = None,
 ) -> dict[str, Any]:
     """Run PaddleOCR on representative frames and return timestamped text evidence."""
-    frames, sample_warnings = _sample_frames(video_path, duration_seconds, max_frames)
     language, ocr_version, language_note = resolve_ocr_language(source_language)
+    if ocr_version == "UNSUPPORTED":
+        return {
+            "status": "unavailable",
+            "engine": "not-run-unsupported-language",
+            "spans": [],
+            "sampled_frame_count": 0,
+            "source_language": source_language,
+            "selected_language": None,
+            "ocr_version": ocr_version,
+            "bbox_area_ratio": None,
+            "accepted_count": 0,
+            "review_count": 0,
+            "duplicate_count": 0,
+            "accepted_ratio": 0.0,
+            "track_count": 0,
+            "accepted_track_count": 0,
+            "unique_accepted_text_count": 0,
+            "mean_accepted_confidence": None,
+            "frame_text_coverage": None,
+            "text_char_count": 0,
+            "note": language_note or "OCR route unsupported.",
+        }
+    frames, sample_warnings = _sample_frames(video_path, duration_seconds, max_frames)
     spans, engine_name = run_ocr(
         frames, max_frames=max_frames, prefer_gpu=prefer_gpu,
         confidence_threshold=confidence_threshold,
