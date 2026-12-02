@@ -6,6 +6,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 from shorts_intelligence.discovery.downloader import (
+    DownloadDeferredError,
     DownloadError,
     _download_instagram,
     _download_with_ytdlp,
@@ -218,6 +219,7 @@ def test_youtube_bot_check_fails_fast_with_actionable_message(monkeypatch, tmp_p
     try:
         _download_with_ytdlp(candidate, tmp_path)
     except DownloadError as exc:
+        assert isinstance(exc, DownloadDeferredError)
         message = str(exc)
         assert "refused this anonymous request" in message
         assert "stopped this URL" in message
@@ -241,6 +243,7 @@ def test_youtube_bot_check_fails_fast_with_actionable_message(monkeypatch, tmp_p
     try:
         _download_with_ytdlp(second_candidate, tmp_path)
     except DownloadError as exc:
+        assert isinstance(exc, DownloadDeferredError)
         assert "paused for this run" in str(exc)
     else:
         raise AssertionError("The run-level YouTube circuit breaker should reject later URLs.")
