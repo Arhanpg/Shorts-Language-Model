@@ -263,6 +263,9 @@ def test_publisher_refuses_public_destination():
 
 
 def test_gpu_detection_uses_asr_cuda_and_cpu_ocr_for_four_gb_card(monkeypatch):
+    monkeypatch.setattr(
+        local_runner, "_probe_asr_cuda_runtime", lambda: (True, [])
+    )
     fake_ct2 = ModuleType("ctranslate2")
     fake_ct2.get_cuda_device_count = lambda: 1
     fake_paddle = ModuleType("paddle")
@@ -288,6 +291,9 @@ def test_gpu_detection_uses_asr_cuda_and_cpu_ocr_for_four_gb_card(monkeypatch):
 
 
 def test_gpu_device_roles_can_be_explicitly_swapped(monkeypatch):
+    monkeypatch.setattr(
+        local_runner, "_probe_asr_cuda_runtime", lambda: (True, [])
+    )
     fake_ct2 = ModuleType("ctranslate2")
     fake_ct2.get_cuda_device_count = lambda: 1
     fake_paddle = ModuleType("paddle")
@@ -710,3 +716,32 @@ def test_recover_interrupted_reprocess_keeps_complete_new_bundle(tmp_path):
     assert recovered == 0
     assert (output_dir / "clip-2.fe-v4.json").read_text(encoding="utf-8") == "new-output"
     assert not backup_dir.exists()
+
+
+
+def test_gpu_detection_falls_back_when_cuda_runtime_libraries_are_missing(monkeypatch):
+    fake_ct2 = ModuleType("ctranslate2")
+    fake_ct2.get_cuda_device_count = lambda: 1
+    fake_paddle = ModuleType("paddle")
+    fake_paddle.is_compiled_with_cuda = lambda: True
+    fake_paddle.device = SimpleNamespace(
+        cuda=SimpleNamespace(device_count=lambda: 1)
+    )
+    monkeypatch.setitem(sys.modules, "ctranslate2", fake_ct2)
+    monkeypatch.setitem(sys.modules, "paddle", fake_paddle)
+    monkeypatch.setattr("shutil.which", lambda _name: None)
+    monkeypatch.setattr(
+        local_runner,
+        "_probe_asr_cuda_runtime",
+        lambda: (False, ["cublas64_12.dll", "cudnn64_9.dll"]),
+    )
+
+    devices = detect_local_devices("auto", "auto")
+
+    assert devices["asr_cuda_count"] == 1
+    assert devices["asr_cuda_available"] is False
+    assert devices["asr_device"] == "cpu"
+    assert devices["asr_cuda_missing_libraries"] == [
+        "cublas64_12.dll", "cudnn64_9.dll"
+    ]
+    assert devices["ocr_device"] == "cuda"
