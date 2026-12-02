@@ -27,7 +27,7 @@ class OCRError(RuntimeError):
 _ENGINE_CACHE: OrderedDict[tuple[Any, ...], tuple[Any, str]] = OrderedDict()
 _ENGINE_CACHE_LOCK = threading.RLock()
 _ENGINE_INFERENCE_LOCK = threading.RLock()
-_MAX_CACHED_ENGINES = 4
+_MAX_CACHED_ENGINES = 8
 _OCR_DETECTION_MODEL = "PP-OCRv6_small_det"
 _OCR_DEFAULT_RECOGNITION_MODEL = "PP-OCRv6_small_rec"
 _OCR_RECOGNIZERS = {
