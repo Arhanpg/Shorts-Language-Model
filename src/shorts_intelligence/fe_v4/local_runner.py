@@ -1451,25 +1451,16 @@ class LocalFeatureRunner:
 def _github_cli_token() -> str:
     """Read the authenticated github.com token from GitHub CLI without displaying it."""
     try:
-        # gh normally prefers GH_TOKEN/GITHUB_TOKEN over its saved
-        # credential-store login. Remove those overrides so this explicit
-        # mode tests the credential saved by `gh auth login`, not the same
-        # potentially stale environment token that just failed.
-        cli_env = os.environ.copy()
-        for variable in (
-            "GH_TOKEN",
-            "GITHUB_TOKEN",
-            "GH_ENTERPRISE_TOKEN",
-            "GITHUB_ENTERPRISE_TOKEN",
-        ):
-            cli_env.pop(variable, None)
+        # Preserve the caller's environment: gh auth status reports which
+        # credential is active, and gh auth token must return that same token.
+        # Stripping GH_TOKEN can silently switch to a different keyring
+        # credential that may not have access to this private repository.
         result = subprocess.run(
             ["gh", "auth", "token", "--hostname", "github.com"],
             capture_output=True,
             text=True,
             check=False,
             timeout=15,
-            env=cli_env,
         )
     except FileNotFoundError as exc:
         raise RuntimeError(
