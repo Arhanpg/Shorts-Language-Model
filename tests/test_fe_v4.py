@@ -281,3 +281,24 @@ def test_token_sources_are_mutually_exclusive():
         _resolve_github_token(
             "cli-token", "GH_TOKEN", use_github_cli=True
         )
+
+
+def test_uploaded_feature_directory_cleanup_removes_tree(tmp_path):
+    from shorts_intelligence.fe_v4.local_runner import _remove_local_tree
+
+    output = tmp_path / "features" / "youtube" / "video123"
+    output.mkdir(parents=True)
+    (output / "feature.json").write_text("{}", encoding="utf-8")
+    (output / "nested").mkdir()
+    (output / "nested" / "stage.json").write_text("{}", encoding="utf-8")
+
+    assert _remove_local_tree(output)
+    assert not output.exists()
+
+
+def test_uploaded_feature_directory_cleanup_is_idempotent(tmp_path):
+    from shorts_intelligence.fe_v4.local_runner import _remove_local_tree
+
+    output = tmp_path / "already-removed"
+    assert _remove_local_tree(output)
+    assert not output.exists()
