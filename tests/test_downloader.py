@@ -8,6 +8,7 @@ from types import ModuleType, SimpleNamespace
 from shorts_intelligence.discovery.downloader import (
     DownloadDeferredError,
     DownloadError,
+    _configure_ytdlp_js_runtime,
     _download_instagram,
     _download_with_ytdlp,
     _safe_attribute,
@@ -15,7 +16,7 @@ from shorts_intelligence.discovery.downloader import (
 from shorts_intelligence.discovery.models import DiscoveredCandidate
 
 
-def test_downloader_prefers_node_runtime_when_node_is_available(monkeypatch, tmp_path):
+def test_downloader_prefers_deno_and_removes_artificial_youtube_sleep(monkeypatch, tmp_path):
     candidate = DiscoveredCandidate(
         platform="youtube",
         source_id="NodeRuntime01",
@@ -23,10 +24,10 @@ def test_downloader_prefers_node_runtime_when_node_is_available(monkeypatch, tmp
         short_format_status="confirmed",
     )
     captured = {}
-    node_path = r"C:\Program Files\nodejs\node.exe"
+    deno_path = r"C:\Users\arhan\.deno\bin\deno.exe"
     monkeypatch.setattr(
         "shorts_intelligence.discovery.downloader.shutil.which",
-        lambda name: node_path if name == "node" else None,
+        lambda name: deno_path if name == "deno" else None,
     )
 
     class FakeYoutubeDL:
@@ -70,11 +71,12 @@ def test_downloader_prefers_node_runtime_when_node_is_available(monkeypatch, tmp
 
     assert result.is_file()
     assert captured["options"]["js_runtimes"] == {
-        "node": {"path": node_path}
+        "deno": {"path": deno_path}
     }
-    assert captured["options"]["sleep_requests"] == 0.75
-    assert captured["options"]["sleep_interval"] == 5.0
-    assert captured["options"]["max_sleep_interval"] == 10.0
+    assert captured["options"]["sleep_requests"] == 0.5
+    assert "sleep_interval" not in captured["options"]
+    assert "max_sleep_interval" not in captured["options"]
+    assert captured["options"]["format"] == "bv*[height<=1080]+ba/b[height<=1080]/b"
     assert candidate.title == "A surprising short"
     assert candidate.creator == "ExampleCreator"
     assert candidate.view_count == 123456
@@ -248,3 +250,17 @@ def test_youtube_bot_check_fails_fast_with_actionable_message(monkeypatch, tmp_p
     else:
         raise AssertionError("The run-level YouTube circuit breaker should reject later URLs.")
     downloader_module._YOUTUBE_ACCESS_BLOCKED.clear()
+
+
+
+def test_ytdlp_does_not_force_node_when_deno_is_missing(monkeypatch):
+    node_path = r"C:\Program Files\nodejs\node.exe"
+    monkeypatch.setattr(
+        "shorts_intelligence.discovery.downloader.shutil.which",
+        lambda name: node_path if name == "node" else None,
+    )
+    options = {}
+
+    _configure_ytdlp_js_runtime(options)
+
+    assert "js_runtimes" not in options
