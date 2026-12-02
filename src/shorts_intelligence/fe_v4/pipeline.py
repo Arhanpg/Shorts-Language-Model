@@ -275,8 +275,9 @@ def extract_v4(
         config: dict,
         function: Callable[[], dict[str, Any]],
     ) -> dict[str, Any]:
-        key, _ = ledger.key(digest, name, "4.1.3", config)
-        cached = ledger.reusable(digest, name, "4.1.3", config)
+        stage_revision = "4.1.4" if name in {"visual_probe", "asr"} else "4.1.3"
+        key, _ = ledger.key(digest, name, stage_revision, config)
+        cached = ledger.reusable(digest, name, stage_revision, config)
         if cached:
             stage_keys[name] = key
             value = json.loads(Path(cached).read_text(encoding="utf-8"))
@@ -290,7 +291,7 @@ def extract_v4(
             )
             return value
 
-        key = ledger.start(digest, name, "4.1.3", config)
+        key = ledger.start(digest, name, stage_revision, config)
         stage_keys[name] = key
         stage_start = time.perf_counter()
         try:
@@ -345,7 +346,6 @@ def extract_v4(
         "compute_type": asr_compute_type,
         "timeout_seconds": asr_timeout_seconds,
         "cpu_threads": asr_cpu_threads,
-        "persistent_worker": persistent_asr_worker,
         "audio_decode": "shared-16k-mono-wav",
     }
 
@@ -751,7 +751,7 @@ def extract_v4(
         *timestamp_warnings,
     ]
     record = ClipFeaturesV4(
-        "4.1.3",
+        "4.1.4",
         {
             **meta,
             "platform": platform,
@@ -760,7 +760,7 @@ def extract_v4(
         },
         {
             "pipeline": "ShortsLM-FE",
-            "version": "4.1.3",
+            "version": "4.1.4",
             "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
             "stage_keys": stage_keys,
         },
@@ -784,8 +784,8 @@ def extract_v4(
             "feature_name": "edge_density_proxy",
             "value": float(frame["edge_density_proxy"]),
             "confidence": None,
-            "extractor_id": "opencv-edge-proxy",
-            "extractor_revision": "4.1.3",
+            "extractor_id": "opencv-visual-proxies",
+            "extractor_revision": "4.1.4",
         })
     for point in audio_features.get("rms_curve", []):
         point_time = float(point["timestamp_seconds"])
