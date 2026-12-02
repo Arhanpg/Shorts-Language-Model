@@ -405,10 +405,15 @@ def _persistent_transcription_worker(connection: Any) -> None:
                             direct_engine = WhisperModel(model_name, **options)
                             direct_engine_device = "cpu-fallback"
                         direct_key = direct_key_candidate
-                    def run_direct(vad_filter: bool):
-                        iterator, info = direct_engine.transcribe(
-                            str(audio_path),
-                            language=language,
+                    def run_direct(
+                        vad_filter: bool,
+                        engine: Any,
+                        source_path: Path,
+                        selected_language: str | None,
+                    ):
+                        iterator, info = engine.transcribe(
+                            str(source_path),
+                            language=selected_language,
                             task="transcribe",
                             beam_size=3,
                             vad_filter=vad_filter,
@@ -418,7 +423,7 @@ def _persistent_transcription_worker(connection: Any) -> None:
                         )
                         return list(iterator), info
                     try:
-                        raw, info = run_direct(True)
+                        raw, info = run_direct(True, direct_engine, audio_path, language)
                     except Exception as exc:
                         if direct_engine_device != "cuda":
                             raise
@@ -439,10 +444,10 @@ def _persistent_transcription_worker(connection: Any) -> None:
                         direct_engine = WhisperModel(model_name, **fallback_options)
                         direct_engine_device = "cpu-fallback"
                         direct_key = direct_key_candidate
-                        raw, info = run_direct(True)
+                        raw, info = run_direct(True, direct_engine, audio_path, language)
                     retry_used = False
                     if not raw:
-                        raw, info = run_direct(False)
+                        raw, info = run_direct(False, direct_engine, audio_path, language)
                         retry_used = True
                     detected = getattr(info, "language", None) or language
                     probability = getattr(info, "language_probability", None)
