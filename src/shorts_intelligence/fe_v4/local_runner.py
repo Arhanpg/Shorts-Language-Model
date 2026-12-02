@@ -1780,7 +1780,7 @@ class LocalFeatureRunner:
             preview = proposed[:self.limit]
             mode = "completed feature bundles to rebuild" if self.rebuild_completed else "new unique videos"
             console.print(
-                f"[bold green]Dry run:[/bold green] next batch = {len(preview):,} {mode}.
+                f"[bold green]Dry run:[/bold green] next batch = {len(preview):,} {mode}."
             )
             for item in preview[:20]:
                 console.print(f"  {item.platform}: {item.media_id}  {item.url}")
