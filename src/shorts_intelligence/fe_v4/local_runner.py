@@ -1871,8 +1871,8 @@ class LocalFeatureRunner:
                             "canonical_url": item.url,
                             "media_sha256": record.get("media", {}).get("sha256"),
                             "created_at": datetime.now(UTC).isoformat(),
-                            "feature_engine_version": "4.2.0",
-                            "runner_version": "4.2.0",
+                            "feature_engine_version": "4.2.1",
+                            "runner_version": "4.2.1",
                             "artifacts": sorted(set(local_files + [feature_name])),
                             "training_views_directory": "training_views",
                             "source_media_retained": False,
@@ -2054,8 +2054,8 @@ class LocalFeatureRunner:
         elapsed = time.monotonic() - started
         report = {
             "schema_version": "shortslm.local-feature-run.v1",
-            "runner_version": "4.2.0",
-            "feature_engine_version": "4.2.0",
+            "runner_version": "4.2.1",
+            "feature_engine_version": "4.2.1",
             "input_dir": str(self.input_dir.resolve()),
             "mode": "local_only" if self.local_only else "github_publish",
             "output_directory": str(self.output_dir) if self.local_only else None,
@@ -2081,7 +2081,9 @@ class LocalFeatureRunner:
             },
             "inference_runtime": {
                 "asr_worker": "persistent_faster_whisper_only_worker",
+                "asr_alignment": "segment_only_word_timestamps_disabled",
                 "asr_timeout_seconds": self.asr_timeout_seconds,
+                "asr_device_reason": self.devices.get("asr_device_reason"),
                 "asr_model": self.asr_model,
                 "ocr_cache": "process_wide_ppocrv6_small_onnxruntime",
                 "ocr_engine": "onnxruntime",
