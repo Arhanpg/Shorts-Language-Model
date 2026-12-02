@@ -55,14 +55,18 @@ _LANGUAGE_ALIASES: dict[str, str] = {
     "korean": "ko",
     "ko": "ko",
 }
-_PP_OCRV6_LANGUAGES = {
-    "af", "az", "bs", "ca", "cs", "cy", "da", "de", "en", "es", "et",
-    "eu", "fi", "fr", "ga", "gl", "hr", "hu", "id", "is", "it", "ku",
-    "la", "lb", "lt", "lv", "mi", "ms", "mt", "nl", "no", "oc", "pl",
-    "pt", "qu", "rm", "ro", "rs_latin", "sk", "sl", "sq", "sv", "sw",
-    "tl", "tr", "uz", "vi", "ch", "chinese_cht", "japan", "french", "german",
+_PP_OCRV5_LATIN_LANGUAGES = {
+    "af", "az", "bs", "ca", "cs", "cy", "da", "de", "es", "et", "eu",
+    "fi", "fr", "ga", "gl", "hr", "hu", "id", "is", "it", "ku", "la",
+    "lb", "lt", "lv", "mi", "ms", "mt", "nl", "no", "oc", "pl", "pt",
+    "qu", "rm", "ro", "rs_latin", "sk", "sl", "sq", "sv", "sw", "tl",
+    "tr", "uz", "vi", "french", "german",
 }
 _LANGUAGE_RECOGNIZERS = {
+    "en": ("en_PP-OCRv5_mobile_rec", "PP-OCRv5_english"),
+    "ch": ("PP-OCRv5_mobile_rec", "PP-OCRv5_multilingual"),
+    "chinese_cht": ("PP-OCRv5_mobile_rec", "PP-OCRv5_multilingual"),
+    "japan": ("PP-OCRv5_mobile_rec", "PP-OCRv5_multilingual"),
     "hi": ("devanagari_PP-OCRv5_mobile_rec", "PP-OCRv5_devanagari"),
     "mr": ("devanagari_PP-OCRv5_mobile_rec", "PP-OCRv5_devanagari"),
     "ne": ("devanagari_PP-OCRv5_mobile_rec", "PP-OCRv5_devanagari"),
@@ -88,7 +92,7 @@ _LANGUAGE_RECOGNIZERS = {
     "el": ("el_PP-OCRv5_mobile_rec", "PP-OCRv5_greek"),
     "ru": ("cyrillic_PP-OCRv5_mobile_rec", "PP-OCRv5_cyrillic"),
     "be": ("eslav_PP-OCRv5_mobile_rec", "PP-OCRv5_east_slavic"),
-    "ko": ("korean_PP-OCRv3_mobile_rec", "PP-OCRv3_korean"),
+    "ko": ("korean_PP-OCRv5_mobile_rec", "PP-OCRv5_korean"),
 }
 _UNSUPPORTED_INDIAN_LANGUAGES = {
     "as", "asm", "assamese", "bn", "ben", "bengali", "gu", "guj", "gujarati",
@@ -110,9 +114,9 @@ def resolve_ocr_language(
     if not source_language:
         return (
             None,
-            "PP-OCRv6_small",
-            "ASR language unavailable; PP-OCRv6 small covers English, Chinese/"
-            "Japanese and Latin-script languages. Other scripts may be missed; "
+            "PP-OCRv5_multilingual",
+            "ASR language unavailable; PP-OCRv5 mobile general recognizer covers "
+            "Simplified/Traditional Chinese, English and Japanese. Other scripts may be missed; "
             "review visible text manually.",
         )
 
@@ -134,9 +138,9 @@ def resolve_ocr_language(
             )
         return language, profile, note
 
-    if language in _PP_OCRV6_LANGUAGES:
-        return language, "PP-OCRv6_small", (
-            "PP-OCRv6 recognizer selected from the ASR spoken-language hint; "
+    if language in _PP_OCRV5_LATIN_LANGUAGES:
+        return language, "PP-OCRv5_latin", (
+            "PP-OCRv5 Latin recognizer selected from the ASR spoken-language hint; "
             "on-screen text may use another or multiple scripts. Human-review "
             "OCR spans before using them as labels."
         )
