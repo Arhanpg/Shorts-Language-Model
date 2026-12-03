@@ -13,6 +13,7 @@ from shorts_intelligence.fe_v4.physics import (
     semantic_overlap,
 )
 from shorts_intelligence.fe_v4.pipeline import (
+    _build_extraction_quality,
     _sanitize_transcript_segments,
     _segment_coverage_ratio,
 )
@@ -302,3 +303,45 @@ def test_uploaded_feature_directory_cleanup_is_idempotent(tmp_path):
     output = tmp_path / "already-removed"
     assert _remove_local_tree(output)
     assert not output.exists()
+
+
+
+def test_quality_gate_does_not_treat_missing_audio_as_asr_failure():
+    result = _build_extraction_quality(
+        {"status": "skipped"},
+        {"status": "complete", "spans": [{"text": "caption"}]},
+        audio_present=False,
+        transcript_segments=[],
+        timestamp_warnings=[],
+    )
+    assert result["speech_presence_status"] == "ABSENT_IN_MEDIA"
+    assert result["asr_quality_flags"] == []
+    assert result["quality_gate"] == "AUTOMATED_CHECKS_PASSED_NOT_ACCURACY_CERTIFIED"
+
+
+def test_quality_gate_flags_zero_asr_segments_and_skipped_ocr():
+    result = _build_extraction_quality(
+        {"status": "partial"},
+        {"status": "skipped", "spans": []},
+        audio_present=True,
+        transcript_segments=[],
+        timestamp_warnings=[],
+    )
+    assert result["speech_presence_status"] == "UNVERIFIED_ZERO_SEGMENTS"
+    assert "zero_segments_speech_absence_unverified" in result["asr_quality_flags"]
+    assert "asr_stage_partial" in result["asr_quality_flags"]
+    assert result["ocr_quality_flags"] == ["ocr_not_run"]
+    assert result["quality_gate"] == "REVIEW_REQUIRED"
+
+
+def test_quality_gate_flags_failed_asr_without_inventing_speech_absence():
+    result = _build_extraction_quality(
+        {"status": "failed"},
+        {"status": "complete", "spans": [{"text": "caption"}]},
+        audio_present=True,
+        transcript_segments=[],
+        timestamp_warnings=[],
+    )
+    assert result["speech_presence_status"] == "UNVERIFIED_ZERO_SEGMENTS"
+    assert "asr_stage_failed" in result["asr_quality_flags"]
+    assert result["quality_gate"] == "REVIEW_REQUIRED"
