@@ -155,6 +155,70 @@ def _run_guarded(semaphore: Any | None, function: Callable[[], Any]) -> Any:
         return function()
 
 
+def _build_extraction_quality(
+    asr: dict[str, Any],
+    ocr: dict[str, Any],
+    *,
+    audio_present: bool,
+    transcript_segments: list[dict[str, Any]],
+    timestamp_warnings: list[str],
+) -> dict[str, Any]:
+    """Separate modality execution status from evidence presence and training QA."""
+    asr_status = str(asr.get("status") or "failed")
+    ocr_status = str(ocr.get("status") or "failed")
+
+    if not audio_present:
+        speech_presence_status = "ABSENT_IN_MEDIA"
+    elif transcript_segments:
+        speech_presence_status = "PRESENT"
+    else:
+        speech_presence_status = "UNVERIFIED_ZERO_SEGMENTS"
+
+    asr_flags: list[str] = []
+    if speech_presence_status == "UNVERIFIED_ZERO_SEGMENTS":
+        asr_flags.append("zero_segments_speech_absence_unverified")
+    if timestamp_warnings:
+        asr_flags.append("transcript_timestamps_clipped_or_dropped")
+    if any(segment.get("quality_flags") for segment in transcript_segments):
+        asr_flags.append("asr_segment_quality_flags_present")
+    if asr_status == "failed":
+        asr_flags.append("asr_stage_failed")
+    elif asr_status in {"skipped", "unavailable"} and audio_present:
+        asr_flags.append("asr_not_run_with_audio_present")
+    elif asr_status == "partial":
+        asr_flags.append("asr_stage_partial")
+
+    ocr_flags: list[str] = []
+    if ocr_status == "unavailable":
+        ocr_flags.append("ocr_unavailable_not_no_text")
+    elif ocr_status == "failed":
+        ocr_flags.append("ocr_stage_failed")
+    elif ocr_status == "skipped":
+        ocr_flags.append("ocr_not_run")
+    elif ocr_status == "partial":
+        ocr_flags.append("ocr_stage_partial_requires_review")
+    ocr_spans = ocr.get("spans", [])
+    if not ocr_spans and ocr_status in {"complete", "partial"}:
+        ocr_flags.append("ocr_no_detections_on_sampled_frames_not_no_text")
+
+    review_required = bool(asr_flags or ocr_flags)
+    return {
+        "speech_presence_status": speech_presence_status,
+        "asr_status": asr_status,
+        "asr_quality_flags": asr_flags,
+        "ocr_status": ocr_status,
+        "ocr_quality_flags": ocr_flags,
+        "ocr_recognized_scripts": ocr.get("recognized_scripts", {}),
+        "ocr_recognizer_routes": ocr.get("recognizer_routes", []),
+        "ocr_sampled_timestamps_seconds": ocr.get("sampled_timestamps_seconds", []),
+        "quality_gate": (
+            "REVIEW_REQUIRED"
+            if review_required
+            else "AUTOMATED_CHECKS_PASSED_NOT_ACCURACY_CERTIFIED"
+        ),
+    }
+
+
 def _segment_coverage_ratio(
     segments: list[dict[str, Any]],
     duration_s: float,
@@ -479,27 +543,18 @@ def extract_v4(
         asr.get("segments", []),
         meta["duration_s"],
     )
-    # ASR stage success means the backend ran, not that speech absence was proven.
-    speech_presence_status = (
-        "PRESENT" if transcript_segments
-        else "ABSENT_IN_MEDIA" if not meta["audio_present"]
-        else "UNVERIFIED_ZERO_SEGMENTS"
+    quality_summary = _build_extraction_quality(
+        asr,
+        ocr,
+        audio_present=meta["audio_present"],
+        transcript_segments=transcript_segments,
+        timestamp_warnings=timestamp_warnings,
     )
-    asr_quality_flags = []
-    if speech_presence_status == "UNVERIFIED_ZERO_SEGMENTS":
-        asr_quality_flags.append("zero_segments_speech_absence_unverified")
-    if timestamp_warnings:
-        asr_quality_flags.append("transcript_timestamps_clipped_or_dropped")
-    if any(segment.get("quality_flags") for segment in transcript_segments):
-        asr_quality_flags.append("asr_segment_quality_flags_present")
-    ocr_status = ocr.get("status", "failed")
-    ocr_quality_flags = []
-    if ocr_status == "unavailable":
-        ocr_quality_flags.append("ocr_unavailable_not_no_text")
-    elif ocr_status == "failed":
-        ocr_quality_flags.append("ocr_stage_failed")
-    elif not ocr_spans and ocr_status in {"complete", "partial"}:
-        ocr_quality_flags.append("ocr_no_detections_on_sampled_frames_not_no_text")
+    speech_presence_status = quality_summary["speech_presence_status"]
+    asr_quality_flags = quality_summary["asr_quality_flags"]
+    ocr_quality_flags = quality_summary["ocr_quality_flags"]
+    asr_status = quality_summary["asr_status"]
+    ocr_status = quality_summary["ocr_status"]
     audio_features = audio.get("features", {})
     speech_events = [
         {"start_s": item["start_seconds"]}
@@ -819,14 +874,7 @@ def extract_v4(
         {
             "warnings": [warning for warning in warnings if warning],
             "training_readiness": "NOT_READY",
-            "speech_presence_status": speech_presence_status,
-            "asr_quality_flags": asr_quality_flags,
-            "ocr_quality_flags": ocr_quality_flags,
-            "ocr_status": ocr_status,
-            "ocr_recognized_scripts": ocr.get("recognized_scripts", {}),
-            "ocr_recognizer_routes": ocr.get("recognizer_routes", []),
-            "ocr_sampled_timestamps_seconds": ocr.get("sampled_timestamps_seconds", []),
-            "quality_gate": "REVIEW_REQUIRED" if (asr_quality_flags or ocr_quality_flags or ocr_status in {"partial", "failed", "unavailable"}) else "AUTOMATED_CHECKS_PASSED_NOT_ACCURACY_CERTIFIED",
+            **quality_summary,
         },
     ).to_dict()
 
