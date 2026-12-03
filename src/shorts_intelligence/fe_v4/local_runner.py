@@ -41,7 +41,11 @@ from shorts_intelligence.fe_v4.ledger import StageLedger
 from shorts_intelligence.fe_v4.parallel import iter_parallel_results
 from shorts_intelligence.fe_v4.pipeline import extract_v4
 from shorts_intelligence.fe_v4.training_export import build_training_views
-from shorts_intelligence.telemetry.asr import shutdown_persistent_asr_worker
+from shorts_intelligence.telemetry.asr import (
+    _load_nvidia_cuda_library,
+    register_nvidia_cuda_dll_directories,
+    shutdown_persistent_asr_worker,
+)
 
 features_app = typer.Typer(
     name="features",
@@ -1111,14 +1115,12 @@ def build_vlm_annotation_template(
 def _probe_asr_cuda_runtime() -> tuple[bool, list[str]]:
     """Verify the CUDA/cuDNN shared libraries required by Faster-Whisper."""
     if os.name == "nt":
-        import ctypes
-
-        loader = getattr(ctypes, "WinDLL", ctypes.CDLL)
+        register_nvidia_cuda_dll_directories()
         required = ("cublas64_12.dll", "cudnn64_9.dll")
         missing: list[str] = []
         for library in required:
             try:
-                loader(library)
+                _load_nvidia_cuda_library(library)
             except OSError:
                 missing.append(library)
         return not missing, missing

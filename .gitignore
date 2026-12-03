@@ -9,7 +9,7 @@ venv/
 .env
 .env.*
 !.env.example
-
+*.txt
 # Generated and private run data — keep local, never commit
 /data/private/
 /data/raw/

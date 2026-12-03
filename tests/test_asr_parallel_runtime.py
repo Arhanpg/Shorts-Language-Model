@@ -3,7 +3,10 @@ from __future__ import annotations
 import sys
 from types import ModuleType, SimpleNamespace
 
-from shorts_intelligence.telemetry.asr import _transcribe_audio_inline
+from shorts_intelligence.telemetry.asr import (
+    ASRError,
+    _transcribe_audio_inline,
+)
 
 
 def test_cpu_thread_budget_is_applied_to_faster_whisper(monkeypatch, tmp_path):
@@ -56,6 +59,31 @@ def test_cpu_thread_budget_is_applied_to_faster_whisper(monkeypatch, tmp_path):
     assert language == "en"
 
 
+def test_required_cuda_does_not_fall_back_to_cpu_on_initialization(monkeypatch, tmp_path):
+    construction_devices = []
+
+    class FakeWhisperModel:
+        def __init__(self, _model_name, **kwargs):
+            construction_devices.append(kwargs["device"])
+            raise RuntimeError("CUDA runtime unavailable")
+
+    fake_fw = ModuleType("faster_whisper")
+    fake_fw.WhisperModel = FakeWhisperModel
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_fw)
+    monkeypatch.setitem(sys.modules, "vidtrace", None)
+    audio = tmp_path / "audio.wav"
+    audio.write_bytes(b"test")
+
+    try:
+        _transcribe_audio_inline(audio, device="cuda")
+    except ASRError as exc:
+        assert "CUDA ASR initialization failed" in str(exc)
+    else:
+        raise AssertionError("A required CUDA run must not fall back to CPU.")
+
+    assert construction_devices == ["cuda"]
+
+
 
 def test_v4_asr_stage_forwards_persistent_worker_flag(monkeypatch, tmp_path):
     from pathlib import Path
@@ -93,9 +121,16 @@ def test_v4_asr_stage_forwards_persistent_worker_flag(monkeypatch, tmp_path):
 def test_persistent_asr_worker_reuses_one_model_without_importing_paddle_or_vidtrace(monkeypatch):
     import builtins
 
+    from shorts_intelligence.telemetry import asr as asr_module
     from shorts_intelligence.telemetry.asr import _persistent_transcription_worker
 
     forbidden_imports = []
+    dll_registration_calls = []
+    monkeypatch.setattr(
+        asr_module,
+        "register_nvidia_cuda_dll_directories",
+        lambda: dll_registration_calls.append(True),
+    )
     original_import = builtins.__import__
 
     def guarded_import(name, *args, **kwargs):
@@ -181,3 +216,56 @@ def test_persistent_asr_worker_reuses_one_model_without_importing_paddle_or_vidt
     assert all(response["language"] == "en" for response in connection.responses)
     assert connection.closed is True
     assert forbidden_imports == []
+    assert dll_registration_calls == [True]
+
+
+def test_persistent_asr_does_not_fall_back_to_cpu_when_cuda_is_required(monkeypatch):
+    from shorts_intelligence.telemetry import asr as asr_module
+    from shorts_intelligence.telemetry.asr import _persistent_transcription_worker
+
+    construction_devices = []
+
+    class FakeWhisperModel:
+        def __init__(self, _model_name, **kwargs):
+            construction_devices.append(kwargs["device"])
+
+        def transcribe(self, *_args, **_kwargs):
+            raise RuntimeError("CUDA inference unavailable")
+
+    class FakeConnection:
+        def __init__(self):
+            self.requests = [
+                {
+                    "audio_path": "clip.wav",
+                    "model_name": "large-v3-turbo",
+                    "language": None,
+                    "device": "cuda",
+                    "compute_type": "int8_float16",
+                },
+                {"command": "close"},
+            ]
+            self.responses = []
+
+        def recv(self):
+            if not self.requests:
+                raise EOFError
+            return self.requests.pop(0)
+
+        def send(self, response):
+            self.responses.append(response)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(asr_module, "register_nvidia_cuda_dll_directories", lambda: None)
+    fake_fw = ModuleType("faster_whisper")
+    fake_fw.WhisperModel = FakeWhisperModel
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_fw)
+    connection = FakeConnection()
+
+    _persistent_transcription_worker(connection)
+
+    assert construction_devices == ["cuda"]
+    assert len(connection.responses) == 1
+    assert connection.responses[0]["ok"] is False
+    assert "CUDA inference failed" in connection.responses[0]["error"]

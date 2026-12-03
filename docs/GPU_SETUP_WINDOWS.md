@@ -53,7 +53,7 @@ Current Faster-Whisper requires:
 - cuBLAS for CUDA 12
 - cuDNN 9 for CUDA 12
 
-Install both from NVIDIA's official distribution and make sure their DLL folders are available on `PATH`. Restart PowerShell after modifying PATH.
+When the active Python environment contains NVIDIA pip packages, the local feature runner automatically registers their `site-packages\nvidia\*\bin` directories for DLL loading, including in the Whisper worker process. For manually installed CUDA/cuDNN libraries, make sure their DLL folders are available on `PATH`.
 
 Check:
 
@@ -82,6 +82,8 @@ Expected:
 - `shorts-lm doctor` reports `nvidia_smi`, `ctranslate2_cuda` and `paddle_cuda` as available.
 
 If `ctranslate2_cuda` is false, fix the cuBLAS/cuDNN runtime before expecting Whisper to use the GPU. If `paddle_cuda` is false, PaddleOCR will run on CPU even when you pass `--device cuda`.
+The feature-runner startup should report `ASR=cuda`; per-video results should use an engine containing `faster-whisper-cuda`.
+For a run that must not downgrade Whisper to CPU, pass `--device cuda`. If CUDA initialization or inference then fails, ASR is reported failed instead of silently retrying on CPU. With `--device auto`, CPU fallback remains available when CUDA cannot be used.
 
 ## 6. Discover and process a small mixed batch
 
@@ -109,8 +111,9 @@ The actual device is recorded in the ASR/OCR engine names:
 
 ## Notes for 4 GB VRAM
 
-- Keep Whisper at `small` with `int8_float16` initially.
+- The local feature runner's `large-v3-turbo` with `int8_float16` has been smoke-tested on the RTX 3050; keep GPU inference serialized and retain this model unless you intentionally choose a different quality/speed tradeoff.
 - ASR and OCR run sequentially; their GPU model resources are released between stages.
+- In the local feature runner, ASR uses the GPU when available while OCR defaults to CPU on a 4 GB card to avoid competing for VRAM. Video decoding, visual probes, and librosa audio features also include CPU work; that is expected and does not mean Whisper fell back.
 - Begin with `--limit 2` or `--limit 5`.
 - If CUDA reports out-of-memory, retry explicitly with `--device cpu` or reduce `--max-ocr-frames`.
 - Raise `--asr-timeout-seconds` only when the worker is still making progress and the audio genuinely needs longer.

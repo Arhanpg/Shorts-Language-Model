@@ -18,15 +18,18 @@ Normal pilot command:
 shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --cpu-threads 6 --ocr-device auto --local-only
 ```
 
+For a quality-preserving run that requires Whisper CUDA, use `--device cuda`; an ASR CUDA initialization or inference failure is reported instead of silently falling back to CPU. `--device auto` selects CUDA when its runtime checks pass and can still use CPU when CUDA is unavailable. On the 4 GB RTX 3050, OCR defaults to CPU while Whisper uses the GPU; video decoding, visual probes, and librosa audio features also have CPU stages. Those CPU stages are expected and do not indicate that Whisper used CPU.
+
 Repeat the same command with `--limit 1000` to process the next unseen batch. Completed IDs are always skipped; duplicate query parameters or alternate URL forms for the same platform ID normalize to one unique job. Atomic SQLite claims protect against two simultaneous runs selecting the same IDs. Active jobs have renewable leases; unfinished claims are released as `deferred` when a run exits.
 
 The legacy `--reprocess-completed` flag is ignored. It cannot bypass deduplication. For a deliberate one-time refresh of already completed feature bundles, use the separate local-only recovery command below. It selects only completed IDs and never adds unseen URLs:
 
 ```powershell
-shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device auto --cpu-threads 6 --ocr-device auto --local-only --rebuild-completed
+shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\discovered_urls" --limit 25 --platform all --download-workers 3 --feature-workers 2 --asr-model large-v3-turbo --device cuda --cpu-threads 6 --ocr-device auto --local-only --rebuild-completed
 ```
 
 Existing bundles are backed up before rebuilding and restored, with the completed state retained, if a rebuild fails or is interrupted. Do not include `--rebuild-completed` in normal batches. Use `--retry-failed` only to retry permanent failures; deferred YouTube IDs are eligible on the next normal run.
+Use this rebuild mode for completed outputs produced during the CUDA-to-CPU fallback incident; the ASR stage revision has changed so old cached CPU transcripts will be regenerated.
 
 Check progress with `shorts-lm features status`.
 

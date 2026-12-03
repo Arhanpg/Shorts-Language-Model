@@ -75,6 +75,31 @@ def test_zero_segments_after_retry_are_not_labeled_silence(monkeypatch, tmp_path
     assert engine.endswith("-vad-disabled-retry-empty")
 
 
+def test_register_nvidia_cuda_dll_directories(monkeypatch, tmp_path):
+    from shorts_intelligence.telemetry import asr
+
+    site_packages = tmp_path / "site-packages"
+    cublas_bin = site_packages / "nvidia" / "cublas" / "bin"
+    cudnn_bin = site_packages / "nvidia" / "cudnn" / "bin"
+    cublas_bin.mkdir(parents=True)
+    cudnn_bin.mkdir(parents=True)
+    registered = []
+    monkeypatch.setattr(asr.sysconfig, "get_paths", lambda: {"purelib": str(site_packages)})
+    monkeypatch.setattr(
+        asr.os,
+        "add_dll_directory",
+        lambda path: registered.append(path),
+        raising=False,
+    )
+    monkeypatch.setattr(asr, "_CUDA_DLL_DIRECTORY_HANDLES", [])
+    monkeypatch.setattr(asr, "_CUDA_DLL_DIRECTORIES_REGISTERED", False)
+
+    asr.register_nvidia_cuda_dll_directories()
+
+    assert registered == [str(cublas_bin), str(cudnn_bin)]
+    assert asr._CUDA_DLL_DIRECTORIES_REGISTERED is True
+
+
 
 def test_vidtrace_nested_quality_dictionary_is_preserved():
     from types import SimpleNamespace

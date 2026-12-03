@@ -277,7 +277,7 @@ def extract_v4(
     ) -> dict[str, Any]:
         stage_revision = {
             "visual_probe": "4.1.5",
-            "asr": "4.1.6",
+            "asr": "4.1.7",
             "ocr": "4.2.3",
         }.get(name, "4.1.3")
         key, _ = ledger.key(digest, name, stage_revision, config)

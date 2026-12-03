@@ -5,6 +5,8 @@ import atexit
 import contextlib
 import logging
 import multiprocessing
+import os
+import sysconfig
 import threading
 import time
 import unicodedata
@@ -14,6 +16,36 @@ from typing import Any
 from shorts_intelligence.schemas import TranscriptSegment
 
 logger = logging.getLogger(__name__)
+
+_CUDA_DLL_DIRECTORY_HANDLES: list[Any] = []
+_CUDA_DLL_DIRECTORIES_REGISTERED = False
+_CUDA_DLL_LIBRARY_HANDLES: dict[str, Any] = {}
+
+
+def register_nvidia_cuda_dll_directories() -> None:
+    """Make NVIDIA pip-package DLLs visible to Windows native-library loading."""
+    global _CUDA_DLL_DIRECTORIES_REGISTERED
+    add_dll_directory = getattr(os, "add_dll_directory", None)
+    if add_dll_directory is None or _CUDA_DLL_DIRECTORIES_REGISTERED:
+        return
+    site_packages = Path(sysconfig.get_paths()["purelib"])
+    nvidia_dir = site_packages / "nvidia"
+    if not nvidia_dir.is_dir():
+        return
+    for bin_dir in sorted(nvidia_dir.glob("*/bin")):
+        if bin_dir.is_dir():
+            _CUDA_DLL_DIRECTORY_HANDLES.append(add_dll_directory(str(bin_dir)))
+    _CUDA_DLL_DIRECTORIES_REGISTERED = True
+
+
+def _load_nvidia_cuda_library(library: str) -> None:
+    if os.name != "nt" or library in _CUDA_DLL_LIBRARY_HANDLES:
+        return
+    register_nvidia_cuda_dll_directories()
+    import ctypes
+
+    loader = getattr(ctypes, "WinDLL", ctypes.CDLL)
+    _CUDA_DLL_LIBRARY_HANDLES[library] = loader(library)
 
 
 class ASRError(RuntimeError):
@@ -126,6 +158,15 @@ def _transcribe_audio_inline(
     cpu_threads: int | None = None,
 ) -> tuple[list[TranscriptSegment], str, str | None]:
     """Use VidTrace if it yields segments; otherwise use direct faster-whisper."""
+    register_nvidia_cuda_dll_directories()
+    if device in {"cuda", "auto"}:
+        try:
+            _load_nvidia_cuda_library("cublas64_12.dll")
+            _load_nvidia_cuda_library("cudnn64_9.dll")
+        except OSError as exc:
+            if device == "cuda":
+                raise ASRError(f"CUDA runtime library could not be loaded: {exc}") from exc
+            logger.warning("Faster-Whisper CUDA runtime unavailable: %s", exc)
     try:
         from vidtrace.audio.transcription import WhisperTranscriber
         from vidtrace.models.config import VidTraceConfig
@@ -168,6 +209,10 @@ def _transcribe_audio_inline(
     except Exception as exc:
         if actual_device != "cuda":
             raise ASRError(f"ASR initialization failed: {type(exc).__name__}: {exc}") from exc
+        if device == "cuda":
+            raise ASRError(
+                f"CUDA ASR initialization failed: {type(exc).__name__}: {exc}"
+            ) from exc
         logger.warning("CUDA model initialization failed; falling back to CPU: %s", exc)
         actual_device, actual_compute = "cpu-fallback", "int8"
         try:
@@ -192,6 +237,10 @@ def _transcribe_audio_inline(
     except Exception as exc:
         if actual_device != "cuda":
             raise ASRError(f"ASR failed: {type(exc).__name__}: {exc}") from exc
+        if device == "cuda":
+            raise ASRError(
+                f"CUDA ASR inference failed: {type(exc).__name__}: {exc}"
+            ) from exc
         logger.warning("CUDA inference failed; retrying with CPU: %s", exc)
         try:
             fallback_options = {"device": "cpu", "compute_type": "int8"}
@@ -270,6 +319,7 @@ def _persistent_transcription_worker(connection: Any) -> None:
     into this second process and conflict with the parent's DLL lifetime.
     The isolated ASR process therefore owns Faster-Whisper only.
     """
+    register_nvidia_cuda_dll_directories()
     engine: Any | None = None
     engine_key: tuple[Any, ...] | None = None
     engine_device: str | None = None
@@ -286,8 +336,6 @@ def _persistent_transcription_worker(connection: Any) -> None:
         compute_type: str,
         cpu_threads: int | None,
     ) -> tuple[Any, str]:
-        from faster_whisper import WhisperModel
-
         requested_device = "cuda" if device in {"cuda", "auto"} else "cpu"
         requested_compute = compute_type if requested_device == "cuda" else "int8"
         options: dict[str, Any] = {
@@ -300,9 +348,16 @@ def _persistent_transcription_worker(connection: Any) -> None:
                 "num_workers": 1,
             })
         try:
+            if requested_device == "cuda":
+                _load_nvidia_cuda_library("cublas64_12.dll")
+                _load_nvidia_cuda_library("cudnn64_9.dll")
+            from faster_whisper import WhisperModel
+
             return WhisperModel(model_name, **options), requested_device
         except Exception:
             if requested_device != "cuda":
+                raise
+            if device == "cuda":
                 raise
             fallback: dict[str, Any] = {"device": "cpu", "compute_type": "int8"}
             if cpu_threads is not None:
@@ -375,6 +430,11 @@ def _persistent_transcription_worker(connection: Any) -> None:
                     if engine_device != "cuda":
                         raise ASRError(
                             f"Faster-Whisper inference failed: {type(exc).__name__}: {exc}"
+                        ) from exc
+                    if device == "cuda":
+                        raise ASRError(
+                            f"Faster-Whisper CUDA inference failed: "
+                            f"{type(exc).__name__}: {exc}"
                         ) from exc
                     logger.warning(
                         "Persistent CUDA ASR failed; rebuilding warm worker on CPU: %s",
