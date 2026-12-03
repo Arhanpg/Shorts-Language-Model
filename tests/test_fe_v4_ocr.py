@@ -34,11 +34,11 @@ class FakeCapture:
 def test_extract_ocr_features_samples_frames_and_aggregates(monkeypatch, tmp_path):
     capture = FakeCapture("sample.mp4")
     monkeypatch.setattr(ocr_module.cv2, "VideoCapture", lambda _path: capture)
-    captured = {}
+    captured = {"calls": []}
 
     def fake_run_ocr(frames, **kwargs):
         captured["frames"] = frames
-        captured["kwargs"] = kwargs
+        captured["calls"].append(kwargs)
         return [
             OCRSpan(
                 timestamp_seconds=frames[0][0].timestamp_seconds,
@@ -64,8 +64,10 @@ def test_extract_ocr_features_samples_frames_and_aggregates(monkeypatch, tmp_pat
     assert capture.released is True
     assert len(captured["frames"]) == 4
     assert any("hook_window" in frame[0].reason for frame in captured["frames"])
-    assert captured["kwargs"]["language"] == "hi"
-    assert captured["kwargs"]["ocr_version"] == "PP-OCRv5_devanagari"
+    assert [call["language"] for call in captured["calls"]] == ["hi", "en"]
+    assert [call["ocr_version"] for call in captured["calls"]] == [
+        "PP-OCRv5_devanagari", "PP-OCRv5_english"
+    ]
     assert result["status"] == "complete"
     assert len(result["recognizer_routes"]) == 2
     assert result["recognized_scripts"] == {"Latin": 11}
