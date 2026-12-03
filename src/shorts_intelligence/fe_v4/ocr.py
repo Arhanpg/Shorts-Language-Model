@@ -95,123 +95,22 @@ _SCRIPT_TO_LANGUAGE = {
 }
 
 
-def _unicode_script(char: str) -> str | None:
-    """Return a coarse Unicode script bucket for a single character."""
-    code = ord(char)
-    if not char.isalpha():
-        return None
-    if 0x0041 <= code <= 0x024F or 0x1E00 <= code <= 0x1EFF:
-        return "Latin"
-    ranges = (
-        ("Devanagari", 0x0900, 0x097F),
-        ("Tamil", 0x0B80, 0x0BFF),
-        ("Telugu", 0x0C00, 0x0C7F),
-        ("Kannada", 0x0C80, 0x0CFF),
-        ("Arabic", 0x0600, 0x06FF),
-        ("Thai", 0x0E00, 0x0E7F),
-        ("Greek", 0x0370, 0x03FF),
-        ("Cyrillic", 0x0400, 0x052F),
-        ("Hangul", 0xAC00, 0xD7AF),
-        ("Han", 0x4E00, 0x9FFF),
-        ("Hiragana", 0x3040, 0x309F),
-        ("Katakana", 0x30A0, 0x30FF),
-    )
-    for name, start, end in ranges:
-        if start <= code <= end:
-            return name
-    return None
-
-
-def detect_visual_scripts(
-    frames: list[tuple[FrameEvidence, np.ndarray]],
-    *,
-    min_glyphs: int = 2,
-    min_share: float = 0.08,
-) -> dict[str, Any]:
-    """Detect likely scripts in frame pixels using conservative visual heuristics.
-
-    This is a script-routing hint only; it does not transcribe text or infer a
-    language. Evidence is deliberately weakly labelled and must be reviewed.
-    """
-    evidence: Counter[str] = Counter()
-    frame_hits: Counter[str] = Counter()
-    for _meta, frame in frames:
-        if frame is None or frame.size == 0:
-            continue
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        height, width = gray.shape[:2]
-        # Adaptive threshold isolates dark/light text-like components while
-        # avoiding OCR/model inference just to guess the spoken language.
-        binary = cv2.adaptiveThreshold(
-            gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-            cv2.THRESH_BINARY_INV, 31, 11,
-        )
-        count, _, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
-        frame_scripts: Counter[str] = Counter()
-        for index in range(1, count):
-            x, y, w, h, area = stats[index]
-            if area < 4 or area > (width * height * 0.02):
-                continue
-            if w < 2 or h < 4 or h > height * 0.22:
-                continue
-            if w / max(h, 1) > 12:
-                continue
-            crop = gray[y:y+h, x:x+w]
-            if crop.size == 0:
-                continue
-            # These aspect/shape heuristics cannot reliably distinguish every
-            # script. Keep only coarse candidate groups and report uncertainty.
-            ratio = w / max(h, 1)
-            if h >= 8 and ratio < 1.35:
-                candidates = ("Devanagari", "Tamil", "Telugu", "Kannada", "Arabic", "Thai", "Cyrillic", "Greek")
-            else:
-                candidates = ("Latin", "Han", "Hangul", "Hiragana", "Katakana")
-            for script in candidates:
-                frame_scripts[script] += 1
-        for script, count_value in frame_scripts.items():
-            evidence[script] += count_value
-            frame_hits[script] += 1
-    total = sum(evidence.values())
-    ranked = sorted(evidence.items(), key=lambda item: (-item[1], item[0]))
-    candidates = [
-        {"script": script, "component_count": count, "share": round(count / total, 4)}
-        for script, count in ranked
-        if count >= min_glyphs and count / max(total, 1) >= min_share
-    ]
-    return {
-        "status": "heuristic_candidates" if candidates else "no_confident_script",
-        "method": "opencv_connected_component_script_hint_v1",
-        "scripts": candidates,
-        "frames_with_script_candidates": dict(frame_hits),
-        "note": "Visual-script candidates are heuristic routing hints, not OCR text, language IDs, or verified labels.",
-    }
-
-
-def resolve_ocr_language(
-    source_language: str | None,
-) -> tuple[str | None, str | None, str | None]:
-    """Resolve a spoken-language hint to a local OCR recognizer.
-
-    Retained for compatibility. New extraction uses visual script candidates
-    first and only uses this spoken-language route when no visual script signal
-    is detected.
-    """
+def resolve_ocr_language(source_language: str | None) -> tuple[str | None, str | None, str | None]:
+    """Resolve a spoken-language hint; this does not identify visible text script."""
     if not source_language:
-        return (
-            None, "PP-OCRv5_multilingual",
-            "ASR language unavailable; generic recognizer coverage is limited. Review OCR.",
-        )
+        return None, "UNSUPPORTED", "ASR language unavailable; configured OCR language hints only."
     key = source_language.strip().casefold().replace("_", "-")
     short_key = key.split("-", 1)[0]
     language = _LANGUAGE_ALIASES.get(key, _LANGUAGE_ALIASES.get(short_key, short_key))
     if language in _LANGUAGE_RECOGNIZERS:
         _model, profile = _LANGUAGE_RECOGNIZERS[language]
-        return language, profile, "Recognizer selected from spoken-language hint only; visible text may differ."
+        return language, profile, "Language hint route; on-screen language may differ."
     if language in _PP_OCRV5_LATIN_LANGUAGES:
-        return language, "PP-OCRv5_latin", "Latin OCR recognizer selected from spoken-language hint only."
-    if key in _UNSUPPORTED_INDIAN_LANGUAGES or short_key in _UNSUPPORTED_INDIAN_LANGUAGES:
-        return None, "UNSUPPORTED", f"No verified local OCR recognizer for spoken language {source_language!r}; visual-script detection is still attempted."
-    return None, "PP-OCRv5_multilingual", f"No language-specific OCR route for {source_language!r}; generic recognizer fallback requires review."
+        return language, "PP-OCRv5_latin", "Latin-script language hint route; on-screen language may differ."
+    return None, "UNSUPPORTED", (
+        f"No verified scene-text recognizer route for language hint {source_language!r}; "
+        "configured fallback routes may still extract supported text."
+    )
 
 
 def _decode_frame_with_ffmpeg(video_path: Path, timestamp_seconds: float) -> np.ndarray | None:
@@ -240,36 +139,53 @@ def _sample_frames(
     *,
     extra_timestamps: list[float] | None = None,
 ) -> tuple[list[tuple[FrameEvidence, np.ndarray]], list[str]]:
-    """Sample start/hook/end and evenly spaced timestamps, with optional extras."""
+    """Sample opening, hook, tail, uniform coverage, and selected cut candidates."""
     if max_frames < 1:
         raise ValueError("max_frames must be at least 1")
     if duration_seconds <= 0:
         raise ValueError("duration_seconds must be positive")
-    count = min(max_frames, max(1, int(math.ceil(duration_seconds))))
-    if count == 1:
-        base = [0.0]
+    budget = min(max_frames, max(1, int(math.ceil(duration_seconds))))
+    end_s = max(0.0, duration_seconds - 0.05)
+    if budget == 1:
+        timestamps = [0.0]
     else:
-        # Reserve denser coverage for the opening and closing context.
-        opening = min(3, max(1, count // 4))
-        closing = min(2, max(1, count // 8))
-        uniform_count = max(1, count - opening - closing)
-        base = np.linspace(0.0, max(0.0, duration_seconds - 0.05), num=uniform_count).tolist()
-        hook = np.linspace(0.0, min(3.0, max(0.0, duration_seconds - 0.05)), num=opening).tolist()
+        opening_count = min(3, max(1, budget // 4))
+        tail_count = min(2, max(1, budget // 8))
+        cuts = sorted({
+            round(float(value), 3) for value in (extra_timestamps or [])
+            if 0.0 <= float(value) <= end_s
+        })
+        cut_budget = min(len(cuts), max(0, budget - opening_count - tail_count - 1))
+        selected_cuts = []
+        if cut_budget:
+            indices = np.linspace(0, len(cuts) - 1, num=cut_budget, dtype=int)
+            selected_cuts = [cuts[int(index)] for index in indices]
+        uniform_count = max(1, budget - opening_count - tail_count - len(selected_cuts))
+        uniform = np.linspace(0.0, end_s, num=uniform_count).tolist()
+        opening = np.linspace(0.0, min(3.0, end_s), num=opening_count).tolist()
         tail_start = max(0.0, duration_seconds - min(2.0, duration_seconds))
-        tail = np.linspace(tail_start, max(0.0, duration_seconds - 0.05), num=closing).tolist()
-        base = sorted({round(float(t), 3) for t in base + hook + tail})
-    if extra_timestamps:
-        base = sorted({round(float(t), 3) for t in base + extra_timestamps if 0 <= t < duration_seconds})
-    # Preserve the user-configured hard cap.
-    timestamps = base[:max_frames]
-    if len(timestamps) < max_frames and count > 1:
-        for candidate in np.linspace(0.0, max(0.0, duration_seconds - 0.05), num=max_frames):
-            rounded = round(float(candidate), 3)
-            if rounded not in timestamps:
-                timestamps.append(rounded)
-            if len(timestamps) >= max_frames:
+        tail = np.linspace(tail_start, end_s, num=tail_count).tolist()
+        timestamps = sorted({
+            round(float(value), 3)
+            for value in [*uniform, *opening, *tail, *selected_cuts]
+        })
+        candidates = np.linspace(0.0, end_s, num=max(budget * 4, budget)).tolist()
+        while len(timestamps) < budget:
+            remaining = [round(float(value), 3) for value in candidates if round(float(value), 3) not in timestamps]
+            if not remaining:
                 break
-        timestamps.sort()
+            pick = max(remaining, key=lambda value: min(abs(value - current) for current in timestamps))
+            timestamps.append(pick)
+            timestamps.sort()
+        if len(timestamps) > budget:
+            anchors = sorted(set([0.0, round(end_s, 3)] + [value for value in timestamps if value <= 3.0]))
+            anchors = anchors[:budget]
+            for value in timestamps:
+                if len(anchors) >= budget:
+                    break
+                if value not in anchors:
+                    anchors.append(value)
+            timestamps = sorted(anchors[:budget])
 
     path = Path(video_path)
     capture = cv2.VideoCapture(str(path))
@@ -290,6 +206,8 @@ def _sample_frames(
                 reasons = ["adaptive_sample"]
                 if timestamp <= 3.0:
                     reasons.append("hook_window")
+                if extra_timestamps and any(abs(timestamp - float(cut)) <= 0.02 for cut in extra_timestamps):
+                    reasons.append("visual_cut_candidate")
                 sampled.append((FrameEvidence(
                     timestamp_seconds=float(timestamp),
                     frame_index=max(0, frame_index),
@@ -298,7 +216,6 @@ def _sample_frames(
                 ), frame))
     finally:
         capture.release()
-
     for index, timestamp in enumerate(timestamps):
         if round(float(timestamp), 3) in decoded_times:
             continue
@@ -310,6 +227,8 @@ def _sample_frames(
         reasons = ["adaptive_sample", "ffmpeg_decode_fallback"]
         if timestamp <= 3.0:
             reasons.append("hook_window")
+        if extra_timestamps and any(abs(timestamp - float(cut)) <= 0.02 for cut in extra_timestamps):
+            reasons.append("visual_cut_candidate")
         sampled.append((FrameEvidence(
             timestamp_seconds=float(timestamp),
             frame_index=max(0, frame_index),
@@ -322,28 +241,57 @@ def _sample_frames(
     return sampled, warnings
 
 
-def _visual_script_routes(
-    visual_scripts: dict[str, Any],
-    spoken_language: str | None,
-) -> list[dict[str, str]]:
-    scripts = [item["script"] for item in visual_scripts.get("scripts", [])]
-    routes = []
-    for script in scripts:
-        profile = _SCRIPT_PROFILES.get(script)
-        language = _SCRIPT_TO_LANGUAGE.get(script)
-        if profile and language:
-            routes.append({"script": script, "language": language, "profile": profile})
-    if not routes:
-        language, profile, _ = resolve_ocr_language(spoken_language)
-        if profile and profile != "UNSUPPORTED":
-            routes.append({
-                "script": "spoken_language_fallback",
-                "language": language or "",
-                "profile": profile,
-            })
-    # If a video visually suggests multiple scripts, run every supported route;
-    # cap at three to bound local CPU/VRAM work on a 4 GB laptop.
-    return routes[:3]
+def _build_recognizer_routes(
+    source_language: str | None,
+    additional_languages: tuple[str, ...] = ("en",),
+) -> tuple[list[dict[str, str]], list[str]]:
+    """Use the spoken-language hint plus explicit caption-language fallbacks."""
+    routes: list[dict[str, str]] = []
+    warnings: list[str] = []
+    hints: list[tuple[str, str]] = []
+    if source_language:
+        hints.append((source_language, "asr_language"))
+    else:
+        warnings.append("ASR language unavailable; only configured caption-language hints will be used.")
+    hints.extend((language, "configured_caption_hint") for language in additional_languages)
+    seen_profiles: set[str] = set()
+    for hint, source in hints:
+        language, profile, note = resolve_ocr_language(hint)
+        if profile == "UNSUPPORTED" or not language:
+            if note:
+                warnings.append(note)
+            continue
+        if profile in seen_profiles:
+            continue
+        seen_profiles.add(profile)
+        routes.append({
+            "language": language,
+            "profile": profile,
+            "hint": hint,
+            "hint_source": source,
+        })
+    return routes[:3], warnings
+
+
+def _unicode_script(char: str) -> str | None:
+    """Coarse script bucket for Unicode characters actually returned by OCR."""
+    code = ord(char)
+    if not char.isalpha():
+        return None
+    if 0x0041 <= code <= 0x024F or 0x1E00 <= code <= 0x1EFF:
+        return "Latin"
+    ranges = (
+        ("Devanagari", 0x0900, 0x097F), ("Tamil", 0x0B80, 0x0BFF),
+        ("Telugu", 0x0C00, 0x0C7F), ("Kannada", 0x0C80, 0x0CFF),
+        ("Arabic", 0x0600, 0x06FF), ("Thai", 0x0E00, 0x0E7F),
+        ("Greek", 0x0370, 0x03FF), ("Cyrillic", 0x0400, 0x052F),
+        ("Hangul", 0xAC00, 0xD7AF), ("Han", 0x4E00, 0x9FFF),
+        ("Hiragana", 0x3040, 0x309F), ("Katakana", 0x30A0, 0x30FF),
+    )
+    for name, lower, upper in ranges:
+        if lower <= code <= upper:
+            return name
+    return None
 
 
 def extract_ocr_features(
@@ -355,37 +303,46 @@ def extract_ocr_features(
     prefer_gpu: bool = False,
     source_language: str | None = None,
     visual_probe: dict[str, Any] | None = None,
+    additional_languages: tuple[str, ...] = ("en",),
 ) -> dict[str, Any]:
-    """Run OCR on adaptive frames with visual-script routing and QA metadata."""
+    """Run bounded OCR routes and record the actual recognized-text script mix."""
     visual_probe = visual_probe or {}
-    visual_frames = []
-    extra_timestamps = []
-    for frame in visual_probe.get("sampled_frames", []):
-        timestamp = float(frame.get("timestamp_s", 0.0))
-        if frame.get("is_cut_candidate"):
-            extra_timestamps.append(timestamp)
+    cut_timestamps = [
+        float(frame["timestamp_s"])
+        for frame in visual_probe.get("sampled_frames", [])
+        if frame.get("is_cut_candidate") and frame.get("timestamp_s") is not None
+    ]
     frames, sample_warnings = _sample_frames(
-        video_path, duration_seconds, max_frames, extra_timestamps=extra_timestamps
+        video_path, duration_seconds, max_frames, extra_timestamps=cut_timestamps
     )
-    visual_scripts = detect_visual_scripts(frames)
-    routes = _visual_script_routes(visual_scripts, source_language)
+    routes, route_warnings = _build_recognizer_routes(source_language, additional_languages)
     if not routes:
         return {
-            "status": "unavailable", "engine": "not-run-no-supported-script-route",
-            "spans": [], "sampled_frame_count": len(frames),
-            "source_language": source_language, "visual_scripts": visual_scripts,
-            "recognizer_routes": [], "ocr_version": "UNSUPPORTED",
-            "bbox_area_ratio": None, "accepted_count": 0, "review_count": 0,
-            "duplicate_count": 0, "accepted_ratio": 0.0, "track_count": 0,
-            "accepted_track_count": 0, "unique_accepted_text_count": 0,
-            "mean_accepted_confidence": None, "frame_text_coverage": 0.0,
+            "status": "unavailable",
+            "engine": "not-run-no-supported-language-route",
+            "spans": [],
+            "sampled_frame_count": len(frames),
+            "sampled_timestamps_seconds": [meta.timestamp_seconds for meta, _ in frames],
+            "source_language": source_language,
+            "recognizer_routes": [],
+            "recognized_scripts": {},
+            "ocr_version": "UNSUPPORTED",
+            "bbox_area_ratio": None,
+            "accepted_count": 0,
+            "review_count": 0,
+            "duplicate_count": 0,
+            "accepted_ratio": 0.0,
+            "track_count": 0,
+            "accepted_track_count": 0,
+            "unique_accepted_text_count": 0,
+            "mean_accepted_confidence": None,
+            "frame_text_coverage": None,
             "text_char_count": 0,
-            "note": "No supported visual-script route was detected; OCR is unavailable, not empty.",
+            "note": "No configured OCR recognizer route is available; OCR is unavailable, not empty.",
         }
-
-    spans_by_key = {}
-    route_warnings = []
-    engines = []
+    spans_by_key: dict[tuple[Any, ...], dict[str, Any]] = {}
+    engines: list[str] = []
+    failed_routes: list[str] = []
     for route in routes:
         try:
             spans, engine = run_ocr(
@@ -394,21 +351,28 @@ def extract_ocr_features(
                 language=route["language"], ocr_version=route["profile"],
             )
         except Exception as exc:
-            route_warnings.append(f"OCR route {route['script']} failed: {type(exc).__name__}: {exc}")
+            failed_routes.append(f"{route['profile']}: {type(exc).__name__}: {exc}")
             continue
         engines.append(engine)
         for span in spans:
             item = span.model_dump(mode="json")
+            normalized = unicodedata.normalize(
+                "NFC", str(item.get("text_normalized") or item.get("text") or "")
+            )
+            item["text_normalized"] = normalized
             key = (
                 round(float(item.get("timestamp_seconds", 0.0)), 3),
-                unicodedata.normalize("NFC", str(item.get("text_normalized") or item.get("text") or "")).casefold(),
-                tuple(round(float(v), 3) for v in item.get("bbox_normalized_xyxy", [])[:4]),
+                normalized.casefold(),
+                tuple(round(float(value), 3) for value in item.get("bbox_normalized_xyxy", [])[:4]),
             )
-            existing = spans_by_key.get(key)
-            if existing is None or float(item.get("confidence") or 0) > float(existing.get("confidence") or 0):
-                item["visual_script_route"] = route["script"]
+            item["recognizer_route"] = route
+            previous = spans_by_key.get(key)
+            if previous is None or float(item.get("confidence") or 0) > float(previous.get("confidence") or 0):
                 spans_by_key[key] = item
-    dumped = sorted(spans_by_key.values(), key=lambda item: (item.get("timestamp_seconds", 0), item.get("frame_index", 0)))
+    dumped = sorted(
+        spans_by_key.values(),
+        key=lambda item: (item.get("timestamp_seconds", 0), item.get("frame_index", 0)),
+    )
     accepted = [item for item in dumped if item.get("accepted_candidate")]
     review_count = len(dumped) - len(accepted)
     duplicate_count = sum(
@@ -417,33 +381,61 @@ def extract_ocr_features(
     )
     tracks = {item.get("track_id") for item in dumped if item.get("track_id")}
     accepted_tracks = {item.get("track_id") for item in accepted if item.get("track_id")}
-    frame_ids = {evidence.frame_index for evidence, _ in frames}
+    frame_ids = {meta.frame_index for meta, _ in frames}
     frame_boxes = {frame_id: [] for frame_id in frame_ids}
     for item in accepted:
         box = item.get("bbox_normalized_xyxy")
         if box and len(box) >= 4:
-            frame_boxes.setdefault(int(item["frame_index"]), []).append([float(v) for v in box[:4]])
-    frame_areas = {frame_id: _normalized_box_union_area(boxes) for frame_id, boxes in frame_boxes.items()}
+            frame_boxes.setdefault(int(item["frame_index"]), []).append(
+                [float(value) for value in box[:4]]
+            )
+    frame_areas = {
+        frame_id: _normalized_box_union_area(boxes)
+        for frame_id, boxes in frame_boxes.items()
+    }
     area_ratio = round(sum(frame_areas.values()) / len(frame_areas), 6) if frame_areas else None
     frames_with_text = sum(bool(boxes) for boxes in frame_boxes.values())
-    coverage = round(frames_with_text / len(frame_ids), 6) if frame_ids else None
-    confidences = [float(item["confidence"]) for item in accepted if item.get("confidence") is not None]
+    frame_coverage = round(frames_with_text / len(frame_ids), 6) if frame_ids else None
+    confidence_values = [
+        float(item["confidence"]) for item in accepted if item.get("confidence") is not None
+    ]
+    recognized_scripts: Counter[str] = Counter()
+    for item in dumped:
+        recognized_text = str(item.get("text_normalized") or item.get("text") or "")
+        for char in recognized_text:
+            script = _unicode_script(char)
+            if script:
+                recognized_scripts[script] += 1
     unique_texts = {
-        unicodedata.normalize("NFC", str(item.get("text_normalized") or item.get("text") or "")).casefold()
-        for item in accepted if str(item.get("text_normalized") or item.get("text") or "").strip()
+        unicodedata.normalize(
+            "NFC", str(item.get("text_normalized") or item.get("text") or "")
+        ).casefold()
+        for item in accepted
+        if str(item.get("text_normalized") or item.get("text") or "").strip()
     }
-    status = "partial" if sample_warnings or route_warnings or visual_scripts.get("status") != "heuristic_candidates" or review_count else "complete"
-    notes = [*sample_warnings, *route_warnings, visual_scripts.get("note", "")]
+    notes = [*sample_warnings, *route_warnings, *failed_routes]
     if not dumped:
-        notes.append("OCR inference returned no detections on sampled frames; this is not proof of no visible text.")
+        notes.append(
+            "OCR returned no text on sampled frames with configured recognizers; "
+            "this does not prove that no visible text exists."
+        )
+    if failed_routes and engines:
+        status = "partial"
+    elif failed_routes:
+        status = "failed"
+    elif sample_warnings or route_warnings or review_count or not dumped:
+        status = "partial"
+    else:
+        status = "complete"
     return {
         "status": status,
         "engine": ";".join(sorted(set(engines))) or "paddleocr-no-route-succeeded",
         "spans": dumped,
         "sampled_frame_count": len(frames),
+        "sampled_timestamps_seconds": [meta.timestamp_seconds for meta, _ in frames],
         "source_language": source_language,
-        "visual_scripts": visual_scripts,
         "recognizer_routes": routes,
+        "recognized_scripts": dict(recognized_scripts),
         "ocr_version": "+".join(route["profile"] for route in routes),
         "bbox_area_ratio": area_ratio,
         "accepted_count": len(accepted),
@@ -453,8 +445,16 @@ def extract_ocr_features(
         "track_count": len(tracks),
         "accepted_track_count": len(accepted_tracks),
         "unique_accepted_text_count": len(unique_texts),
-        "mean_accepted_confidence": round(sum(confidences) / len(confidences), 6) if confidences else None,
-        "frame_text_coverage": coverage,
-        "text_char_count": sum(len(str(item.get("text_normalized") or item.get("text") or "")) for item in accepted),
-        "note": " ".join(note for note in notes if note),
+        "mean_accepted_confidence": (
+            round(sum(confidence_values) / len(confidence_values), 6)
+            if confidence_values else None
+        ),
+        "frame_text_coverage": frame_coverage,
+        "text_char_count": sum(
+            len(str(item.get("text_normalized") or item.get("text") or ""))
+            for item in accepted
+        ),
+        "note": " ".join(note for note in notes if note) or (
+            f"OCR completed on {len(frames)} sampled frames using {len(routes)} recognizer route(s)."
+        ),
     }
