@@ -45,7 +45,7 @@ Check progress with `shorts-lm features status`.
 
 ---
 
-# Local Windows ShortsLM Feature Extraction (v4.2.3)
+# Local Windows ShortsLM Feature Extraction (v4.2.4)
 
 This is the native Windows CLI runner for the discovered YouTube Shorts and Instagram Reels URL lists. It does not use Google Colab.
 
