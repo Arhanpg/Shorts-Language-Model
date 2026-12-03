@@ -1,4 +1,4 @@
-"""Frame sampling and script-aware OCR feature extraction for ShortsLM-FE v4.2.4."""
+"""Frame sampling and explicit multi-route OCR feature extraction for ShortsLM-FE v4.2.4."""
 from __future__ import annotations
 
 import math
@@ -14,8 +14,8 @@ import numpy as np
 from shorts_intelligence.schemas import FrameEvidence
 from shorts_intelligence.telemetry.ocr import _normalized_box_union_area, run_ocr
 
-# Recognizer routes are selected by visible script where available, never by
-# assuming spoken language and on-screen text are identical.
+# Recognizer routes are explicit language hints. ASR language is one hint;
+# separately configured caption-language routes can cover common mismatches.
 _LANGUAGE_ALIASES: dict[str, str] = {
     "english": "en", "portuguese": "pt", "indonesian": "id",
     "spanish": "es", "french": "fr", "german": "de", "thai": "th",
