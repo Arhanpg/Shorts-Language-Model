@@ -18,7 +18,7 @@ from shorts_intelligence.telemetry.audio import analyze_audio
 
 from .contracts import ClipFeaturesV4, Event, FeatureValue, ModalityStatus
 from .ledger import StageLedger
-from .ocr import extract_ocr_features, resolve_ocr_language
+from .ocr import extract_ocr_features
 from .physics import compile_events, cut_beat_sync, hook_physics
 from .router import route_archetype
 from .serialization import write_parquet, write_tier_b
@@ -439,7 +439,9 @@ def extract_v4(
         "confidence_threshold": ocr_confidence_threshold,
         "prefer_gpu": ocr_prefer_gpu,
         "provider": "paddleocr-3-process-cache",
-        "model_selection": "visual-script-hint-with-spoken-language-fallback",
+        "model_selection": "spoken-language-plus-english-caption-fallback",
+        "source_language": asr.get("detected_language"),
+        "additional_languages": ["en"],
         "visual_probe_revision": visual_config["revision"],
         "engine": "paddle-static-gpu" if ocr_prefer_gpu else "onnxruntime-cpu",
         "engine_config": (
@@ -496,7 +498,7 @@ def extract_v4(
         ocr_quality_flags.append("ocr_unavailable_not_no_text")
     elif ocr_status == "failed":
         ocr_quality_flags.append("ocr_stage_failed")
-    elif not ocr_spans and ocr_status == "complete":
+    elif not ocr_spans and ocr_status in {"complete", "partial"}:
         ocr_quality_flags.append("ocr_no_detections_on_sampled_frames_not_no_text")
     audio_features = audio.get("features", {})
     speech_events = [
@@ -821,8 +823,9 @@ def extract_v4(
             "asr_quality_flags": asr_quality_flags,
             "ocr_quality_flags": ocr_quality_flags,
             "ocr_status": ocr_status,
-            "ocr_visual_script_candidates": ocr.get("visual_scripts", {}).get("scripts", []),
+            "ocr_recognized_scripts": ocr.get("recognized_scripts", {}),
             "ocr_recognizer_routes": ocr.get("recognizer_routes", []),
+            "ocr_sampled_timestamps_seconds": ocr.get("sampled_timestamps_seconds", []),
             "quality_gate": "REVIEW_REQUIRED" if (asr_quality_flags or ocr_quality_flags or ocr_status in {"partial", "failed", "unavailable"}) else "AUTOMATED_CHECKS_PASSED_NOT_ACCURACY_CERTIFIED",
         },
     ).to_dict()
