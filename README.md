@@ -181,6 +181,10 @@ shorts-lm features run --input-dir "D:\\Shorts LLM\\Shorts-Language-Model\\data\
 
 `--rebuild-completed` selects only already-completed IDs in the current input inventory; it never adds unseen URLs. Existing output folders are backed up and restored, and the old completion record is preserved if a rebuild fails. Do not include this flag in normal 1,000-video runs.
 
+### v4.2.4 visual-script OCR routing and per-item QA
+
+The v4.2.4 OCR path uses conservative visual-script hints from sampled frames, can run up to three supported recognizer routes for mixed-script clips, and retains the spoken-language route only as a fallback. The visual script detector is a heuristic router, not a transcript or language classifier; its candidates are recorded with provenance for review. OCR sampling includes opening/hook/tail coverage and optional cut timestamps within the existing frame limit. The quality report explicitly marks zero ASR segments with audio as unverified and zero OCR detections as limited to sampled frames/recognizer coverage. Neither case is treated as proof of silence or text absence. Automated structural gates do not certify transcript/OCR accuracy; a human-reviewed WER/CER benchmark is still required.
+
 ### v4.2.3 feature quality and latency changes
 
 The earlier v4.2.0 pilot had `ocr.status=failed` on all 25 inspected bundles because the ONNX Runtime `graph_optimization_level` was passed as the string `"ORT_ENABLE_ALL"`. The new code uses the required numeric enum value `99`. Those old 25 bundles have zero OCR spans because OCR did not initialize; this does **not** mean the videos contained no visible text. Use the explicit rebuild command above to replace those bundles.
