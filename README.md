@@ -183,7 +183,7 @@ shorts-lm features run --input-dir "D:\\Shorts LLM\\Shorts-Language-Model\\data\
 
 ### v4.2.4 visual-script OCR routing and per-item QA
 
-The v4.2.4 OCR path uses conservative visual-script hints from sampled frames, can run up to three supported recognizer routes for mixed-script clips, and retains the spoken-language route only as a fallback. The visual script detector is a heuristic router, not a transcript or language classifier; its candidates are recorded with provenance for review. OCR sampling includes opening/hook/tail coverage and optional cut timestamps within the existing frame limit. The quality report explicitly marks zero ASR segments with audio as unverified and zero OCR detections as limited to sampled frames/recognizer coverage. Neither case is treated as proof of silence or text absence. Automated structural gates do not certify transcript/OCR accuracy; a human-reviewed WER/CER benchmark is still required.
+The v4.2.4 OCR path runs the ASR-language recognizer plus an English-caption fallback, records scripts found in returned OCR text (not guessed visual-script labels), and incorporates selected cut timestamps within bounded opening/hook/tail sampling. Zero ASR segments on media with audio are unverified; zero OCR detections are scoped to sampled frames and configured recognizers. Neither is treated as proof of silence or text absence. Automated structural gates do not certify transcript/OCR accuracy; a human-reviewed WER/CER benchmark remains required.
 
 ### v4.2.3 feature quality and latency changes
 
