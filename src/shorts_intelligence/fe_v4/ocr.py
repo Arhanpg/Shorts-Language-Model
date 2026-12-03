@@ -31,7 +31,7 @@ _LANGUAGE_ALIASES: dict[str, str] = {
 }
 _PP_OCRV5_LATIN_LANGUAGES = {
     "af", "az", "bs", "ca", "cs", "cy", "da", "de", "es", "et", "eu",
-    "fi", "fr", "ga", "gl", "hr", "hu", "id", "is", "it", "ku", "la",
+    "fi", "fr", "ga", "gl", "hr", "hu", "id", "is", "it", "ku", "la", "pt",
     "lb", "lt", "mi", "ms", "mt", "nl", "no", "oc", "pl", "qu", "rm",
     "ro", "rs_latin", "sk", "sl", "sq", "sv", "sw", "tl", "tr", "uz",
     "vi", "french", "german",
