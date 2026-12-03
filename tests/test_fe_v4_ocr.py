@@ -66,8 +66,9 @@ def test_extract_ocr_features_samples_frames_and_aggregates(monkeypatch, tmp_pat
     assert any("hook_window" in frame[0].reason for frame in captured["frames"])
     assert captured["kwargs"]["language"] == "hi"
     assert captured["kwargs"]["ocr_version"] == "PP-OCRv5_devanagari"
-    assert result["status"] == "partial"
-    assert "Human-review OCR spans" in result["note"]
+    assert result["status"] == "complete"
+    assert len(result["recognizer_routes"]) == 2
+    assert result["recognized_scripts"] == {"Latin": 11}
     assert result["accepted_count"] == 1
     assert result["track_count"] == 1
     assert result["text_char_count"] == len("HELLO SHORTS")
@@ -81,7 +82,7 @@ def test_unknown_ocr_language_is_marked_unsupported():
     assert version == "UNSUPPORTED"
     assert "Gujarati" in note
     assert "No verified scene-text recognizer route" in note
-    assert "OCR was not run" in note
+    assert "configured fallback routes may still extract" in note
 
 def test_missing_ocr_language_is_not_assumed_to_be_multilingual():
     language, version, note = ocr_module.resolve_ocr_language(None)
@@ -96,7 +97,7 @@ def test_thai_ocr_language_uses_thai_specific_profile():
     assert language == "th"
     assert version == "PP-OCRv5_thai"
     assert note is not None
-    assert "Human-review OCR spans" in note
+    assert "on-screen language may differ" in note
 
 
 def test_thai_locale_ocr_language_uses_thai_specific_profile():
@@ -104,7 +105,7 @@ def test_thai_locale_ocr_language_uses_thai_specific_profile():
     assert language == "th"
     assert version == "PP-OCRv5_thai"
     assert note is not None
-    assert "Human-review OCR spans" in note
+    assert "on-screen language may differ" in note
 
 def test_ocr_sampler_uses_ffmpeg_when_opencv_cannot_decode(monkeypatch, tmp_path):
     from types import SimpleNamespace
@@ -156,33 +157,20 @@ def test_supported_indian_languages_get_explicit_recognizers_and_others_are_bloc
         language, version, note = ocr_module.resolve_ocr_language(source_language)
         assert (language, version) == expected_route
         assert note is not None
-        assert "Human-review OCR spans" in note
+        assert "on-screen language may differ" in note
 
     for source_language in ("Assamese", "Bengali", "Gujarati", "Malayalam", "Odia", "Punjabi"):
         language, version, note = ocr_module.resolve_ocr_language(source_language)
         assert language is None
         assert version == "UNSUPPORTED"
-        assert "OCR was not run" in note
+        assert "configured fallback routes may still extract" in note
 
 
-def test_unsupported_script_skips_frame_sampling_and_ocr_inference(
-    monkeypatch, tmp_path
-):
-    def forbidden(*_args, **_kwargs):
-        raise AssertionError("Unsupported scripts must be gated before image decoding.")
-
-    monkeypatch.setattr(ocr_module, "_sample_frames", forbidden)
-    monkeypatch.setattr(ocr_module, "run_ocr", forbidden)
-    result = ocr_module.extract_ocr_features(
-        tmp_path / "sample.mp4", 8.0, max_frames=4, source_language="Gujarati"
-    )
-
-    assert result["status"] == "unavailable"
-    assert result["engine"] == "not-run-unsupported-language"
-    assert result["ocr_version"] == "UNSUPPORTED"
-    assert result["sampled_frame_count"] == 0
-    assert result["spans"] == []
-    assert "no verified scene-text recognizer" in result["note"]
+def test_unsupported_spoken_language_is_not_mapped_to_an_unrelated_recognizer():
+    routes, warnings = ocr_module._build_recognizer_routes("Gujarati", ())
+    assert routes == []
+    assert warnings
+    assert "Gujarati" in warnings[0]
 
 
 def test_chinese_japanese_and_korean_language_aliases_use_the_correct_recognizers():
@@ -198,7 +186,7 @@ def test_chinese_japanese_and_korean_language_aliases_use_the_correct_recognizer
         language, version, note = ocr_module.resolve_ocr_language(source_language)
         assert (language, version) == expected_route
         assert note is not None
-        assert "Human-review OCR spans" in note
+        assert "on-screen language may differ" in note
 
 
 def test_portuguese_ocr_uses_latin_profile():
@@ -206,7 +194,7 @@ def test_portuguese_ocr_uses_latin_profile():
     assert language == "pt"
     assert version == "PP-OCRv5_latin"
     assert note is not None
-    assert "Human-review OCR spans" in note
+    assert "on-screen language may differ" in note
 
 
 
