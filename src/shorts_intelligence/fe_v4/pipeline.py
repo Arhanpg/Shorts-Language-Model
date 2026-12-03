@@ -278,7 +278,7 @@ def extract_v4(
         stage_revision = {
             "visual_probe": "4.1.5",
             "asr": "4.1.7",
-            "ocr": "4.2.3",
+            "ocr": "4.2.4",
         }.get(name, "4.1.3")
         key, _ = ledger.key(digest, name, stage_revision, config)
         cached = ledger.reusable(digest, name, stage_revision, config)
@@ -433,18 +433,14 @@ def extract_v4(
             asr = asr_future.result()
 
 
-    ocr_language, ocr_profile, _ocr_language_note = resolve_ocr_language(
-        asr.get("detected_language")
-    )
     ocr_config = {
         "enabled": enable_ocr,
         "max_frames": ocr_max_frames,
         "confidence_threshold": ocr_confidence_threshold,
         "prefer_gpu": ocr_prefer_gpu,
         "provider": "paddleocr-3-process-cache",
-        "model_profile": f"PP-OCRv6_small_det+{ocr_profile}",
-        "source_language": asr.get("detected_language"),
-        "recognition_language_route": ocr_language,
+        "model_selection": "visual-script-hint-with-spoken-language-fallback",
+        "visual_probe_revision": visual_config["revision"],
         "engine": "paddle-static-gpu" if ocr_prefer_gpu else "onnxruntime-cpu",
         "engine_config": (
             "paddle-static-gpu"
@@ -454,7 +450,7 @@ def extract_v4(
         "graph_optimization_level": 99,
         "cpu_threads": "adaptive-4-to-6",
         "recognition_batch_size": 8,
-        "revision": "4.2.3",
+        "revision": "4.2.4",
     }
     ocr = run_optional_stage(
         "ocr",
@@ -468,6 +464,7 @@ def extract_v4(
                     confidence_threshold=ocr_confidence_threshold,
                     prefer_gpu=ocr_prefer_gpu,
                     source_language=asr.get("detected_language"),
+                    visual_probe=visual,
                 ),
             )
             if enable_ocr
@@ -480,6 +477,27 @@ def extract_v4(
         asr.get("segments", []),
         meta["duration_s"],
     )
+    # ASR stage success means the backend ran, not that speech absence was proven.
+    speech_presence_status = (
+        "PRESENT" if transcript_segments
+        else "ABSENT_IN_MEDIA" if not meta["audio_present"]
+        else "UNVERIFIED_ZERO_SEGMENTS"
+    )
+    asr_quality_flags = []
+    if speech_presence_status == "UNVERIFIED_ZERO_SEGMENTS":
+        asr_quality_flags.append("zero_segments_speech_absence_unverified")
+    if timestamp_warnings:
+        asr_quality_flags.append("transcript_timestamps_clipped_or_dropped")
+    if any(segment.get("quality_flags") for segment in transcript_segments):
+        asr_quality_flags.append("asr_segment_quality_flags_present")
+    ocr_status = ocr.get("status", "failed")
+    ocr_quality_flags = []
+    if ocr_status == "unavailable":
+        ocr_quality_flags.append("ocr_unavailable_not_no_text")
+    elif ocr_status == "failed":
+        ocr_quality_flags.append("ocr_stage_failed")
+    elif not ocr_spans and ocr_status == "complete":
+        ocr_quality_flags.append("ocr_no_detections_on_sampled_frames_not_no_text")
     audio_features = audio.get("features", {})
     speech_events = [
         {"start_s": item["start_seconds"]}
@@ -677,7 +695,7 @@ def extract_v4(
         "hook_first_speech_s": FeatureValue(hook.get("first_speech_s"), None, "s"),
         "ocr_span_count": FeatureValue(
             len(ocr_spans), None, "spans",
-            note="Raw PaddleOCR detections before human review.",
+            note="Raw PaddleOCR detections before human review; zero is scoped to sampled frames and recognizer coverage.",
         ),
         "ocr_accepted_count": FeatureValue(
             int(ocr.get("accepted_count", 0)), None, "spans",
@@ -774,9 +792,11 @@ def extract_v4(
         asr.get("note", ""),
         ocr.get("note", ""),
         *timestamp_warnings,
+        *asr_quality_flags,
+        *ocr_quality_flags,
     ]
     record = ClipFeaturesV4(
-        "4.2.3",
+        "4.2.4",
         {
             **meta,
             "platform": platform,
@@ -785,7 +805,7 @@ def extract_v4(
         },
         {
             "pipeline": "ShortsLM-FE",
-            "version": "4.2.3",
+            "version": "4.2.4",
             "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
             "stage_keys": stage_keys,
         },
@@ -797,6 +817,13 @@ def extract_v4(
         {
             "warnings": [warning for warning in warnings if warning],
             "training_readiness": "NOT_READY",
+            "speech_presence_status": speech_presence_status,
+            "asr_quality_flags": asr_quality_flags,
+            "ocr_quality_flags": ocr_quality_flags,
+            "ocr_status": ocr_status,
+            "ocr_visual_script_candidates": ocr.get("visual_scripts", {}).get("scripts", []),
+            "ocr_recognizer_routes": ocr.get("recognizer_routes", []),
+            "quality_gate": "REVIEW_REQUIRED" if (asr_quality_flags or ocr_quality_flags or ocr_status in {"partial", "failed", "unavailable"}) else "AUTOMATED_CHECKS_PASSED_NOT_ACCURACY_CERTIFIED",
         },
     ).to_dict()
 
