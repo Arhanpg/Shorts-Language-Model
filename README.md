@@ -181,9 +181,9 @@ shorts-lm features run --input-dir "D:\\Shorts LLM\\Shorts-Language-Model\\data\
 
 `--rebuild-completed` selects only already-completed IDs in the current input inventory; it never adds unseen URLs. Existing output folders are backed up and restored, and the old completion record is preserved if a rebuild fails. Do not include this flag in normal 1,000-video runs.
 
-### v4.2.4 visual-script OCR routing and per-item QA
+### v4.2.4 OCR routing, sampling, and per-item QA
 
-The v4.2.4 OCR path runs the ASR-language recognizer plus an English-caption fallback, records scripts found in returned OCR text (not guessed visual-script labels), and incorporates selected cut timestamps within bounded opening/hook/tail sampling. Zero ASR segments on media with audio are unverified; zero OCR detections are scoped to sampled frames and configured recognizers. Neither is treated as proof of silence or text absence. Automated structural gates do not certify transcript/OCR accuracy; a human-reviewed WER/CER benchmark remains required.
+The v4.2.4 OCR path runs the ASR-language recognizer plus an English-caption fallback, records scripts found in returned OCR text (not guessed visual-script labels), and incorporates selected cut timestamps within bounded opening/hook/tail sampling. It records ASR/OCR execution status and flags skipped or failed stages, unverified zero-segment ASR, and empty OCR results. Zero ASR segments on media with audio are unverified; zero OCR detections are scoped to sampled frames and configured recognizers. Neither is treated as proof of silence or text absence. Automated structural gates do not certify transcript/OCR accuracy; a human-reviewed WER/CER benchmark remains required.
 
 ### v4.2.3 feature quality and latency changes
 
