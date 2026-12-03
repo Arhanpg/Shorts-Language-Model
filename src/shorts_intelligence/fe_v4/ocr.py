@@ -72,28 +72,6 @@ _UNSUPPORTED_INDIAN_LANGUAGES = {
     "punjabi", "pnb", "mni", "manipuri", "brx", "bodo", "doi", "dogri",
     "ks", "kashmiri", "sat", "santali", "mni-meitei",
 }
-_SCRIPT_PROFILES = {
-    "Latin": "PP-OCRv5_latin",
-    "Devanagari": "PP-OCRv5_devanagari",
-    "Tamil": "PP-OCRv5_tamil",
-    "Telugu": "PP-OCRv5_telugu",
-    "Kannada": "PP-OCRv3_kannada_review_required",
-    "Arabic": "PP-OCRv5_arabic",
-    "Thai": "PP-OCRv5_thai",
-    "Cyrillic": "PP-OCRv5_cyrillic",
-    "Greek": "PP-OCRv5_greek",
-    "Hangul": "PP-OCRv5_korean",
-    "Han": "PP-OCRv5_multilingual",
-    "Hiragana": "PP-OCRv5_multilingual",
-    "Katakana": "PP-OCRv5_multilingual",
-}
-_SCRIPT_TO_LANGUAGE = {
-    "Latin": "en", "Devanagari": "hi", "Tamil": "ta", "Telugu": "te",
-    "Kannada": "kn", "Arabic": "ur", "Thai": "th", "Cyrillic": "ru",
-    "Greek": "el", "Hangul": "ko", "Han": "ch", "Hiragana": "japan",
-    "Katakana": "japan",
-}
-
 
 def resolve_ocr_language(source_language: str | None) -> tuple[str | None, str | None, str | None]:
     """Resolve a spoken-language hint; this does not identify visible text script."""
@@ -150,7 +128,9 @@ def _sample_frames(
         timestamps = [0.0]
     else:
         opening_count = min(3, max(1, budget // 4))
-        tail_count = min(2, max(1, budget // 8))
+        if budget >= 4:
+            opening_count = max(2, opening_count)
+        tail_count = min(2, max(1, budget // 6))
         cuts = sorted({
             round(float(value), 3) for value in (extra_timestamps or [])
             if 0.0 <= float(value) <= end_s
