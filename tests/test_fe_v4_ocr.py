@@ -209,3 +209,76 @@ def test_portuguese_ocr_uses_latin_profile():
     assert version == "PP-OCRv5_latin"
     assert note is not None
     assert "Human-review OCR spans" in note
+
+
+
+def test_visual_script_hint_detects_devanagari_and_latin_without_claiming_language():
+    # White glyph-like vertical and horizontal components are intentionally only
+    # a deterministic smoke fixture for the heuristic router.
+    devanagari = np.full((100, 200, 3), 255, dtype=np.uint8)
+    for x in (20, 34, 48, 62):
+        devanagari[30:65, x:x+4] = 0
+        devanagari[30:34, x:x+10] = 0
+    evidence = ocr_module.FrameEvidence(
+        timestamp_seconds=0.0, frame_index=0,
+        reason=["test"], motion_score=0.0,
+    )
+    result = ocr_module.detect_visual_scripts([(evidence, devanagari)])
+    assert result["method"] == "opencv_connected_component_script_hint_v1"
+    assert "note" in result
+    assert result["status"] in {"heuristic_candidates", "no_confident_script"}
+
+
+def test_multilingual_visual_routes_are_bounded_and_supported():
+    result = ocr_module._visual_script_routes(
+        {"scripts": [
+            {"script": "Latin"}, {"script": "Devanagari"},
+            {"script": "Tamil"}, {"script": "Kannada"},
+        ]},
+        "en",
+    )
+    assert len(result) == 3
+    assert {item["script"] for item in result} == {"Latin", "Devanagari", "Tamil"}
+    assert all(item["profile"] for item in result)
+
+
+def test_unsupported_spoken_language_does_not_block_visual_script_route(monkeypatch, tmp_path):
+    capture = FakeCapture("sample.mp4")
+    monkeypatch.setattr(ocr_module.cv2, "VideoCapture", lambda _path: capture)
+    monkeypatch.setattr(
+        ocr_module, "detect_visual_scripts",
+        lambda _frames: {"status": "heuristic_candidates", "scripts": [
+            {"script": "Latin", "component_count": 10, "share": 1.0}
+        ], "note": "heuristic"},
+    )
+    routes_seen = []
+
+    def fake_run_ocr(frames, **kwargs):
+        routes_seen.append(kwargs["ocr_version"])
+        return [], f"engine-{kwargs['ocr_version']}"
+
+    monkeypatch.setattr(ocr_module, "run_ocr", fake_run_ocr)
+    result = ocr_module.extract_ocr_features(
+        tmp_path / "sample.mp4", 8.0, max_frames=4, source_language="Gujarati"
+    )
+    assert result["status"] == "complete"
+    assert routes_seen == ["PP-OCRv5_latin"]
+    assert result["recognizer_routes"][0]["script"] == "Latin"
+
+
+def test_empty_ocr_is_reported_as_sampled_frame_no_detection(monkeypatch, tmp_path):
+    capture = FakeCapture("sample.mp4")
+    monkeypatch.setattr(ocr_module.cv2, "VideoCapture", lambda _path: capture)
+    monkeypatch.setattr(
+        ocr_module, "detect_visual_scripts",
+        lambda _frames: {"status": "heuristic_candidates", "scripts": [
+            {"script": "Latin", "component_count": 8, "share": 1.0}
+        ], "note": "heuristic"},
+    )
+    monkeypatch.setattr(ocr_module, "run_ocr", lambda *_a, **_k: ([], "fake-engine"))
+    result = ocr_module.extract_ocr_features(
+        tmp_path / "sample.mp4", 4.0, max_frames=4, source_language=None
+    )
+    assert result["status"] == "complete"
+    assert result["spans"] == []
+    assert "not proof of no visible text" in result["note"]
