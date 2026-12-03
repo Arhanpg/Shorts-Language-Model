@@ -18,7 +18,7 @@ from shorts_intelligence.telemetry.audio import analyze_audio
 
 from .contracts import ClipFeaturesV4, Event, FeatureValue, ModalityStatus
 from .ledger import StageLedger
-from .ocr import extract_ocr_features, resolve_ocr_language
+from .ocr import extract_ocr_features
 from .physics import compile_events, cut_beat_sync, hook_physics
 from .router import route_archetype
 from .serialization import write_parquet, write_tier_b
@@ -155,6 +155,70 @@ def _run_guarded(semaphore: Any | None, function: Callable[[], Any]) -> Any:
         return function()
 
 
+def _build_extraction_quality(
+    asr: dict[str, Any],
+    ocr: dict[str, Any],
+    *,
+    audio_present: bool,
+    transcript_segments: list[dict[str, Any]],
+    timestamp_warnings: list[str],
+) -> dict[str, Any]:
+    """Separate modality execution status from evidence presence and training QA."""
+    asr_status = str(asr.get("status") or "failed")
+    ocr_status = str(ocr.get("status") or "failed")
+
+    if not audio_present:
+        speech_presence_status = "ABSENT_IN_MEDIA"
+    elif transcript_segments:
+        speech_presence_status = "PRESENT"
+    else:
+        speech_presence_status = "UNVERIFIED_ZERO_SEGMENTS"
+
+    asr_flags: list[str] = []
+    if speech_presence_status == "UNVERIFIED_ZERO_SEGMENTS":
+        asr_flags.append("zero_segments_speech_absence_unverified")
+    if timestamp_warnings:
+        asr_flags.append("transcript_timestamps_clipped_or_dropped")
+    if any(segment.get("quality_flags") for segment in transcript_segments):
+        asr_flags.append("asr_segment_quality_flags_present")
+    if asr_status == "failed":
+        asr_flags.append("asr_stage_failed")
+    elif asr_status in {"skipped", "unavailable"} and audio_present:
+        asr_flags.append("asr_not_run_with_audio_present")
+    elif asr_status == "partial":
+        asr_flags.append("asr_stage_partial")
+
+    ocr_flags: list[str] = []
+    if ocr_status == "unavailable":
+        ocr_flags.append("ocr_unavailable_not_no_text")
+    elif ocr_status == "failed":
+        ocr_flags.append("ocr_stage_failed")
+    elif ocr_status == "skipped":
+        ocr_flags.append("ocr_not_run")
+    elif ocr_status == "partial":
+        ocr_flags.append("ocr_stage_partial_requires_review")
+    ocr_spans = ocr.get("spans", [])
+    if not ocr_spans and ocr_status in {"complete", "partial"}:
+        ocr_flags.append("ocr_no_detections_on_sampled_frames_not_no_text")
+
+    review_required = bool(asr_flags or ocr_flags)
+    return {
+        "speech_presence_status": speech_presence_status,
+        "asr_status": asr_status,
+        "asr_quality_flags": asr_flags,
+        "ocr_status": ocr_status,
+        "ocr_quality_flags": ocr_flags,
+        "ocr_recognized_scripts": ocr.get("recognized_scripts", {}),
+        "ocr_recognizer_routes": ocr.get("recognizer_routes", []),
+        "ocr_sampled_timestamps_seconds": ocr.get("sampled_timestamps_seconds", []),
+        "quality_gate": (
+            "REVIEW_REQUIRED"
+            if review_required
+            else "AUTOMATED_CHECKS_PASSED_NOT_ACCURACY_CERTIFIED"
+        ),
+    }
+
+
 def _segment_coverage_ratio(
     segments: list[dict[str, Any]],
     duration_s: float,
@@ -278,7 +342,7 @@ def extract_v4(
         stage_revision = {
             "visual_probe": "4.1.5",
             "asr": "4.1.7",
-            "ocr": "4.2.3",
+            "ocr": "4.2.4",
         }.get(name, "4.1.3")
         key, _ = ledger.key(digest, name, stage_revision, config)
         cached = ledger.reusable(digest, name, stage_revision, config)
@@ -433,18 +497,16 @@ def extract_v4(
             asr = asr_future.result()
 
 
-    ocr_language, ocr_profile, _ocr_language_note = resolve_ocr_language(
-        asr.get("detected_language")
-    )
     ocr_config = {
         "enabled": enable_ocr,
         "max_frames": ocr_max_frames,
         "confidence_threshold": ocr_confidence_threshold,
         "prefer_gpu": ocr_prefer_gpu,
         "provider": "paddleocr-3-process-cache",
-        "model_profile": f"PP-OCRv6_small_det+{ocr_profile}",
+        "model_selection": "spoken-language-plus-english-caption-fallback",
         "source_language": asr.get("detected_language"),
-        "recognition_language_route": ocr_language,
+        "additional_languages": ["en"],
+        "visual_probe_revision": visual_config["revision"],
         "engine": "paddle-static-gpu" if ocr_prefer_gpu else "onnxruntime-cpu",
         "engine_config": (
             "paddle-static-gpu"
@@ -454,7 +516,7 @@ def extract_v4(
         "graph_optimization_level": 99,
         "cpu_threads": "adaptive-4-to-6",
         "recognition_batch_size": 8,
-        "revision": "4.2.3",
+        "revision": "4.2.4",
     }
     ocr = run_optional_stage(
         "ocr",
@@ -468,6 +530,7 @@ def extract_v4(
                     confidence_threshold=ocr_confidence_threshold,
                     prefer_gpu=ocr_prefer_gpu,
                     source_language=asr.get("detected_language"),
+                    visual_probe=visual,
                 ),
             )
             if enable_ocr
@@ -480,6 +543,15 @@ def extract_v4(
         asr.get("segments", []),
         meta["duration_s"],
     )
+    quality_summary = _build_extraction_quality(
+        asr,
+        ocr,
+        audio_present=meta["audio_present"],
+        transcript_segments=transcript_segments,
+        timestamp_warnings=timestamp_warnings,
+    )
+    asr_quality_flags = quality_summary["asr_quality_flags"]
+    ocr_quality_flags = quality_summary["ocr_quality_flags"]
     audio_features = audio.get("features", {})
     speech_events = [
         {"start_s": item["start_seconds"]}
@@ -677,7 +749,7 @@ def extract_v4(
         "hook_first_speech_s": FeatureValue(hook.get("first_speech_s"), None, "s"),
         "ocr_span_count": FeatureValue(
             len(ocr_spans), None, "spans",
-            note="Raw PaddleOCR detections before human review.",
+            note="Raw PaddleOCR detections before human review; zero is scoped to sampled frames and recognizer coverage.",
         ),
         "ocr_accepted_count": FeatureValue(
             int(ocr.get("accepted_count", 0)), None, "spans",
@@ -774,9 +846,11 @@ def extract_v4(
         asr.get("note", ""),
         ocr.get("note", ""),
         *timestamp_warnings,
+        *asr_quality_flags,
+        *ocr_quality_flags,
     ]
     record = ClipFeaturesV4(
-        "4.2.3",
+        "4.2.4",
         {
             **meta,
             "platform": platform,
@@ -785,7 +859,7 @@ def extract_v4(
         },
         {
             "pipeline": "ShortsLM-FE",
-            "version": "4.2.3",
+            "version": "4.2.4",
             "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
             "stage_keys": stage_keys,
         },
@@ -797,6 +871,7 @@ def extract_v4(
         {
             "warnings": [warning for warning in warnings if warning],
             "training_readiness": "NOT_READY",
+            **quality_summary,
         },
     ).to_dict()
 

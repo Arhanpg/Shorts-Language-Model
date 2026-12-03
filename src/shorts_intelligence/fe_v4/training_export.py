@@ -25,6 +25,7 @@ def build_training_views(record: dict[str, Any], output_dir: Path | str) -> dict
     media = record.get("media", {})
     rights = record.get("rights", {})
     modalities = record.get("modalities", {})
+    feature_quality = record.get("quality", {})
     media_id = str(media.get("media_id") or "unknown")
     platform = str(media.get("platform") or "unknown")
     digest = media.get("sha256")
@@ -161,6 +162,15 @@ def build_training_views(record: dict[str, Any], output_dir: Path | str) -> dict
                 name for name, status in modalities.items()
                 if isinstance(status, dict) and status.get("status") == "failed"
             ],
+            "non_complete_modalities": {
+                name: status.get("status")
+                for name, status in modalities.items()
+                if isinstance(status, dict) and status.get("status") != "complete"
+            },
+            "quality_gate": feature_quality.get("quality_gate", "NOT_REPORTED"),
+            "speech_presence_status": feature_quality.get("speech_presence_status", "NOT_REPORTED"),
+            "asr_quality_flags": feature_quality.get("asr_quality_flags", []),
+            "ocr_quality_flags": feature_quality.get("ocr_quality_flags", []),
         },
         "rights": base["rights"],
         "training_policy": (

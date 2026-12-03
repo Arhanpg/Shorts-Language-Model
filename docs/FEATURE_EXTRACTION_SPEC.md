@@ -164,6 +164,12 @@ This is an illustrative contract. Replace placeholder timestamps and IDs with ac
 
 YouTube views, Instagram views and Instagram plays are distinct. Do not silently map one to another or merge into a universal outcome. If creator-authorized watch-time/retention is unavailable, mark it unavailable; do not infer it from public counts.
 
+## 8A. v4.2.4 local OCR and item-level quality extension
+
+The local runner uses the ASR language only as one OCR recognizer hint and adds a separate English-caption recognizer route by default. This is an explicit two-route strategy, not automatic visual-script detection. The OCR output reports the scripts present in recognized Unicode text; those counts describe returned OCR evidence only and cannot prove that unsupported or missed text is absent. Additional language routes should be enabled only when their recognizer checkpoint is installed and documented.
+
+Frame sampling remains bounded by the configured OCR frame limit. It retains opening/hook and tail context and can use selected shot-cut timestamps as additional sampling anchors. Item-level quality metadata distinguishes missing audio, unverified zero-segment ASR, failed/skipped ASR, unavailable/failed/skipped OCR, and empty OCR results. These are review signals, not calibrated accuracy estimates. Training-readiness remains NOT_READY until item-level permission, human verification, required media assets, and leakage-safe splits are approved.
+
 ## 9. Quality flags and validation
 
 - Transcript: language/script known where possible; segment bounds valid; music-only false positives measured.

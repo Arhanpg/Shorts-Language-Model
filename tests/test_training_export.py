@@ -82,3 +82,41 @@ def test_training_views_handle_no_machine_transcript(tmp_path):
     vlm = json.loads((tmp_path / "training_vlm.jsonl").read_text().splitlines()[0])
     assert vlm["transcript"] is None
     assert vlm["training_eligible"] is False
+
+
+
+def test_training_manifest_preserves_partial_and_unavailable_quality_states(tmp_path):
+    record = _record()
+    record["modalities"] = {
+        "asr": {"status": "partial"},
+        "ocr": {"status": "unavailable"},
+        "audio_features": {"status": "complete"},
+        "visual_probe": {"status": "skipped"},
+    }
+    record["quality"] = {
+        "quality_gate": "REVIEW_REQUIRED",
+        "speech_presence_status": "UNVERIFIED_ZERO_SEGMENTS",
+        "asr_quality_flags": ["zero_segments_speech_absence_unverified"],
+        "ocr_quality_flags": ["ocr_unavailable_not_no_text"],
+    }
+
+    build_training_views(record, tmp_path)
+    manifest = json.loads((tmp_path / "training_manifest.json").read_text())
+
+    summary = manifest["quality_summary"]
+    assert summary["failed_modalities"] == []
+    assert summary["non_complete_modalities"] == {
+        "asr": "partial",
+        "ocr": "unavailable",
+        "visual_probe": "skipped",
+    }
+    assert summary["quality_gate"] == "REVIEW_REQUIRED"
+    assert summary["speech_presence_status"] == "UNVERIFIED_ZERO_SEGMENTS"
+    assert summary["asr_quality_flags"] == ["zero_segments_speech_absence_unverified"]
+    assert summary["ocr_quality_flags"] == ["ocr_unavailable_not_no_text"]
+    all_rows = [
+        *[json.loads(line) for line in (tmp_path / "training_asr.jsonl").read_text().splitlines()],
+        *[json.loads(line) for line in (tmp_path / "training_vlm.jsonl").read_text().splitlines()],
+        *[json.loads(line) for line in (tmp_path / "training_general_lm.jsonl").read_text().splitlines()],
+    ]
+    assert all(row["training_eligible"] is False for row in all_rows)

@@ -1,4 +1,4 @@
-# Local-only laptop mode (v4.2.3)
+# Local-only laptop mode (v4.2.4)
 
 The runner now supports a local-only mode. It downloads and analyzes permitted YouTube Shorts/Instagram Reels on the Windows computer, does not resolve or validate a GitHub token, never contacts the GitHub API, and never publishes artifacts. Video-platform access is still required to acquire media.
 
@@ -31,13 +31,21 @@ shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\dis
 Existing bundles are backed up before rebuilding and restored, with the completed state retained, if a rebuild fails or is interrupted. Do not include `--rebuild-completed` in normal batches. Use `--retry-failed` only to retry permanent failures; deferred YouTube IDs are eligible on the next normal run.
 Use this rebuild mode for completed outputs produced during the CUDA-to-CPU fallback incident; the ASR stage revision has changed so old cached CPU transcripts will be regenerated.
 
+## v4.2.4 OCR routing, sampling, and per-item quality gates
+
+The v4.2.4 OCR path runs the recognizer for the ASR spoken-language hint together with a separate English-caption fallback by default. This helps when speech and on-screen captions use different languages. It does not claim to detect the visual script before recognition: script counts are computed only from Unicode characters returned by OCR, and do not establish that unseen or unsupported text is absent. Additional language routes can be configured explicitly; unsupported routes remain warnings rather than being substituted with unrelated recognizers.
+
+OCR timestamps are sampled within the existing `--ocr-max-frames` budget, preserving opening/hook and tail coverage while incorporating a spread of detected shot-cut timestamps. The frame budget is not increased automatically, so laptop inference cost stays bounded.
+
+Every feature bundle records ASR/OCR execution status, speech-presence status, OCR recognizer routes, recognized scripts, sampled timestamps, and modality-specific QA flags. Zero ASR segments when an audio stream exists is `UNVERIFIED_ZERO_SEGMENTS`; it is not proof of silence. Zero OCR detections are scoped to the sampled frames and recognizers that actually ran; they are not proof that the clip contains no visible text. Failed or skipped ASR/OCR stages require review. `AUTOMATED_CHECKS_PASSED_NOT_ACCURACY_CERTIFIED` means only that structural checks raised no current flags; WER/CER and actual semantic quality still require a human-reviewed benchmark.
+
 Check progress with `shorts-lm features status`.
 
 **Rights and training:** public accessibility does not grant permission to download, retain, redistribute, or use media for model training. The runner records rights as not assessed unless supported metadata says otherwise. Training views remain ineligible until permission and human-review gates are satisfied. Follow applicable platform terms, creator permissions, and local law.
 
 ---
 
-# Local Windows ShortsLM Feature Extraction (v4.2.3)
+# Local Windows ShortsLM Feature Extraction (v4.2.4)
 
 This is the native Windows CLI runner for the discovered YouTube Shorts and Instagram Reels URL lists. It does not use Google Colab.
 
