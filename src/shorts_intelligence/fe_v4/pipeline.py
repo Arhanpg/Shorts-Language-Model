@@ -550,11 +550,8 @@ def extract_v4(
         transcript_segments=transcript_segments,
         timestamp_warnings=timestamp_warnings,
     )
-    speech_presence_status = quality_summary["speech_presence_status"]
     asr_quality_flags = quality_summary["asr_quality_flags"]
     ocr_quality_flags = quality_summary["ocr_quality_flags"]
-    asr_status = quality_summary["asr_status"]
-    ocr_status = quality_summary["ocr_status"]
     audio_features = audio.get("features", {})
     speech_events = [
         {"start_s": item["start_seconds"]}
