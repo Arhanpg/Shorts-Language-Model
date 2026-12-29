@@ -393,3 +393,8 @@ The target is a staged evidence timeline: decode once with PTS; run audio and vi
 Five alternatives are compared from transcript-only, separate audio/visual lanes and unified VLM to temporal graph and staged hybrid. Model progression is deterministic baseline → classical ML → embeddings → compact fine-tune (rights-cleared data only) → selective frontier inference. GPU-heavy tasks are serialized for the RTX 3050 4 GB; cache successful artifacts by content hash and model/version.
 
 See [Multimodal content intelligence and model selection](docs/MULTIMODAL_CONTENT_INTELLIGENCE_AND_MODEL_SELECTION_2026-12-30.md).
+
+
+## Shared ecosystem contract schemas
+
+This repository's future cross-agent handoffs should adopt these contracts as appropriate: Rights-filtered media features: RightsEnvelope, ArtifactRef, EvidenceRecord, EvaluationRun. See the [v1.0.0 JSON Schemas](https://github.com/Arhanpg/New-Architecture-/tree/main/schemas/ecosystem/v1), the [repository adoption matrix](https://github.com/Arhanpg/New-Architecture-/blob/main/docs/SHARED_CONTRACT_ADOPTION_MATRIX_2026-12-30.md), and [validation status](https://github.com/Arhanpg/New-Architecture-/blob/main/docs/CONTRACT_VALIDATION_STATUS_2026-12-30.md). **Schema publication is not runtime integration**; this repository is not contract-ready until it implements and passes its own consumer tests.
