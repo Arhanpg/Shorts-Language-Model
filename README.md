@@ -379,3 +379,8 @@ shorts-lm features run --input-dir "D:\Shorts LLM\Shorts-Language-Model\data\dis
 ```
 
 See [Local Windows Feature Runner](docs/LOCAL_WINDOWS_FEATURE_RUNNER.md) for the complete installation, authentication, resume, cleanup and VLM-annotation details. See [VLM Training Readiness](docs/VLM_TRAINING_READINESS.md) for the frame-asset, human-annotation, permissions, split, evaluation and fine-tuning gates. The VLM annotation JSON is not itself a training label; frame images and human-reviewed labels are still required before visual fine-tuning.
+
+
+## Ecosystem architecture alignment
+
+See [the research-backed ecosystem alignment](docs/ECOSYSTEM_ALIGNMENT_2026-12.md) for ownership boundaries, interfaces and evaluation gates.
