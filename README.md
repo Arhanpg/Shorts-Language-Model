@@ -384,3 +384,8 @@ See [Local Windows Feature Runner](docs/LOCAL_WINDOWS_FEATURE_RUNNER.md) for the
 ## Ecosystem architecture alignment
 
 See [the research-backed ecosystem alignment](docs/ECOSYSTEM_ALIGNMENT_2026-12.md) for ownership boundaries, interfaces and evaluation gates.
+
+
+## Research-grade architecture
+
+See [the domain-specific algorithms, data governance and evaluation plan](docs/MULTIMODAL_CONTENT_INTELLIGENCE_AND_MODEL_SELECTION_2026-12-30.md). Any POC described as pending remains a proposal until run with recorded data and environment.
