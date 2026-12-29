@@ -386,6 +386,10 @@ See [Local Windows Feature Runner](docs/LOCAL_WINDOWS_FEATURE_RUNNER.md) for the
 See [the research-backed ecosystem alignment](docs/ECOSYSTEM_ALIGNMENT_2026-12.md) for ownership boundaries, interfaces and evaluation gates.
 
 
-## Research-grade architecture
+## Research-grade multimodal intelligence architecture
 
-See [the domain-specific algorithms, data governance and evaluation plan](docs/MULTIMODAL_CONTENT_INTELLIGENCE_AND_MODEL_SELECTION_2026-12-30.md). Any POC described as pending remains a proposal until run with recorded data and environment.
+The target is a staged evidence timeline: decode once with PTS; run audio and visual lanes; perform deterministic feature extraction/fusion; invoke one optional VLM only for ambiguous high-value segments; and introduce a temporal event graph only when a retrieval benchmark proves it useful.
+
+Five alternatives are compared from transcript-only, separate audio/visual lanes and unified VLM to temporal graph and staged hybrid. Model progression is deterministic baseline → classical ML → embeddings → compact fine-tune (rights-cleared data only) → selective frontier inference. GPU-heavy tasks are serialized for the RTX 3050 4 GB; cache successful artifacts by content hash and model/version.
+
+See [Multimodal content intelligence and model selection](docs/MULTIMODAL_CONTENT_INTELLIGENCE_AND_MODEL_SELECTION_2026-12-30.md).
