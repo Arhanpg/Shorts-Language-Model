@@ -106,3 +106,21 @@ Record:
 ## Minimal setup policy
 
 Baseline extraction should require no new API token. Optional services are limited to one Gemini API key for multimodal reasoning and, only if justified, one Sarvam API key for Indic ASR. Do not require gated Hugging Face access, multiple ASR vendors or multiple model dashboards.
+
+
+## Phase 9 — Boss multimodal worker adapter
+
+**Status:** planned additive phase; NOT STARTED until the P0 feature and evaluation phases have reproducible exit evidence.
+
+**Deliverables**
+- Versioned capability manifest for media preflight, PTS manifest, feature extraction, result lookup and cancel.
+- Bounded ArtifactRef input with RightsEnvelope validation, content hash and retention metadata.
+- Timestamped feature-bundle output with extractor/model/config versions, missingness, quality flags and evidence refs.
+- Resource class/concurrency policy reflecting actual CPU/GPU/VRAM; serialize heavy model work on 4 GB GPUs.
+- Task/status/events/cancel/idempotency and error contract with clean failure and retry semantics.
+- Conformance fixtures against New-Architecture schemas; avoid duplicating VidTrace/BharatASR computation.
+
+**Exit criteria**
+- Authorized golden corpus quality/resource evaluations pass and are reproducible.
+- Boss receives a result manifest and references, not large media payloads in queue/event messages.
+- No training/conditioning/inference on media lacking exact operation permission.
