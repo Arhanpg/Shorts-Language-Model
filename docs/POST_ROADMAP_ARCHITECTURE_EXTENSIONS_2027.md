@@ -69,3 +69,17 @@ A phase remains `PLANNED` until the owner approves it. It can become `PASS` only
 ## 5. Relationship to ecosystem architecture
 
 Use the shared SkillManifest and SkillPack definitions in [New-Architecture-](https://github.com/Arhanpg/New-Architecture-/tree/main/schemas/skills/v1), the shared domain contracts in [schemas/ecosystem/v1](https://github.com/Arhanpg/New-Architecture-/tree/main/schemas/ecosystem/v1), and the ecosystem adoption guide in [Skills.md-](https://github.com/Arhanpg/Skills.md-/blob/main/docs/SKILL_ADOPTION_AND_PHASE_EXTENSION_2026-12-31.md). Keep this repository's domain algorithms and data authoritative here; Boss only orchestrates the verified interface.
+
+
+
+## 6. Public social-video evidence and MoneyPrinterTurbo media pipeline extension (proposed)
+
+MoneyPrinterTurbo shows a production chain that depends on scene-aligned scripts, footage, voice, subtitles and validated renders. Monid's public social offering lists search/detail/comment/transcript endpoint families across platforms; its universal extraction method is not disclosed and must be treated as provider-specific. Use only licensed/authorized media and transcript datasets.
+
+### Shorts-Language-Model phases 16–21 (append-only)
+- **Phase 16:** Define a rights-aware ingestion specification for public video metadata, captions/transcripts and permitted media references.
+- **Phase 17:** Normalize transcripts, language tags, timestamps, source IDs and observed-at metadata into training/evaluation records.
+- **Phase 18:** Build leakage-resistant scene/transcript/engagement datasets with content hashes, source lineage, deduplication and time-based splits.
+- **Phase 19:** Evaluate hook/scene relevance, transcript alignment, subtitle density, visual coverage and narrative structure with human-labelled slices.
+- **Phase 20:** Compare model-generated topic/format summaries with evidence-backed labels; calibrate confidence and disclose sampling bias.
+- **Phase 21:** Establish dataset refresh, deletion/retention, consent/rights audits, drift detection and repeatable benchmark reports.
