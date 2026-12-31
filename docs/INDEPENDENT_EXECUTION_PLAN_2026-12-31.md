@@ -88,3 +88,12 @@ Do not integrate before a versioned service/capability manifest, health/readines
 ## Phase tracking
 
 Use NOT STARTED, IN PROGRESS, BLOCKED, PASS or FAIL. PASS requires commit SHA, exact tests, environment versions and stored evidence. Do not treat this plan as completion evidence.
+
+
+## SkillPack and future architecture references
+
+- [Repository phase SkillPack](../skill-packs/phase-skill-pack.v1.json)
+- [Append-only post-roadmap architecture extensions](POST_ROADMAP_ARCHITECTURE_EXTENSIONS_2027.md)
+- [Central skill adoption and governance programme](https://github.com/Arhanpg/Skills.md-/blob/main/docs/SKILL_ADOPTION_AND_PHASE_EXTENSION_2026-12-31.md)
+
+The SkillPack is a phase-selection overlay, not proof of runtime skill loading or callable capability readiness. Preserve the canonical phase numbering above.
