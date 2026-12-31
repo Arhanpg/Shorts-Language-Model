@@ -1,0 +1,102 @@
+{
+  "schema_version": "1.0.0",
+  "pack_id": "shorts-language-model.phase-skills",
+  "pack_version": "1.0.0",
+  "display_name": "Shorts-Language-Model Phase Skill Pack",
+  "owner_repository": "Arhanpg/Shorts-Language-Model",
+  "activation": {
+    "triggers": [
+      "Plan, implement, verify or release a repository phase in Shorts-Language-Model."
+    ],
+    "non_triggers": [
+      "A task outside this repository's declared domain",
+      "An unauthorized production action or external side effect."
+    ]
+  },
+  "skills": [
+    {
+      "skill_id": "general.repository-onboarding",
+      "version_range": "^0.1.0",
+      "requirement": "REQUIRED",
+      "precedence": 100,
+      "reason": "Core workflow requirement for this repository's domain and phase gates."
+    },
+    {
+      "skill_id": "data-ai.ml-experimentation",
+      "version_range": "^0.1.0",
+      "requirement": "REQUIRED",
+      "precedence": 100,
+      "reason": "Core workflow requirement for this repository's domain and phase gates."
+    },
+    {
+      "skill_id": "data-ai.data-analysis",
+      "version_range": "^0.1.0",
+      "requirement": "REQUIRED",
+      "precedence": 100,
+      "reason": "Core workflow requirement for this repository's domain and phase gates."
+    },
+    {
+      "skill_id": "data-ai.llm-evaluation",
+      "version_range": "^0.1.0",
+      "requirement": "RECOMMENDED",
+      "precedence": 80,
+      "reason": "Apply when the phase changes the related boundary or deliverable."
+    },
+    {
+      "skill_id": "security.dependency-review",
+      "version_range": "^0.1.0",
+      "requirement": "RECOMMENDED",
+      "precedence": 80,
+      "reason": "Apply when the phase changes the related boundary or deliverable."
+    },
+    {
+      "skill_id": "security.threat-modeling",
+      "version_range": "^0.1.0",
+      "requirement": "RECOMMENDED",
+      "precedence": 80,
+      "reason": "Apply when the phase changes the related boundary or deliverable."
+    },
+    {
+      "skill_id": "testing.integration-testing",
+      "version_range": "^0.1.0",
+      "requirement": "RECOMMENDED",
+      "precedence": 80,
+      "reason": "Apply when the phase changes the related boundary or deliverable."
+    },
+    {
+      "skill_id": "testing.performance-testing",
+      "version_range": "^0.1.0",
+      "requirement": "RECOMMENDED",
+      "precedence": 80,
+      "reason": "Apply when the phase changes the related boundary or deliverable."
+    },
+    {
+      "skill_id": "devops.observability",
+      "version_range": "^0.1.0",
+      "requirement": "RECOMMENDED",
+      "precedence": 80,
+      "reason": "Apply when the phase changes the related boundary or deliverable."
+    },
+    {
+      "skill_id": "general.technical-documentation",
+      "version_range": "^0.1.0",
+      "requirement": "RECOMMENDED",
+      "precedence": 80,
+      "reason": "Apply when the phase changes the related boundary or deliverable."
+    }
+  ],
+  "conflict_policy": "BLOCK_AND_ESCALATE",
+  "context_budget_tokens": 16000,
+  "approval_inheritance": "MOST_RESTRICTIVE_WINS",
+  "phase_ids": [
+    "PHASE_AUDIT",
+    "PHASE_DESIGN",
+    "PHASE_IMPLEMENTATION",
+    "PHASE_VERIFICATION",
+    "PHASE_RELEASE",
+    "BOSS_HANDOFF_READINESS"
+  ],
+  "capability_refs": [],
+  "tool_allowlist": [],
+  "notes": "Additive phase overlay. These phase_ids are lifecycle overlays mapped by docs/SKILL_ADOPTION_AND_PHASE_EXTENSION_2026-12-31.md; they do not renumber or replace the repository's existing numbered roadmap. SkillManifest entries describe instructions, not callable services. Confirm skill versions, owner approvals and runtime availability before execution. Contract adoption and evaluation remain pending until repository-local conformance tests pass."
+}
