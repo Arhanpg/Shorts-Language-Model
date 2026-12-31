@@ -403,3 +403,10 @@ This repository's future cross-agent handoffs should adopt these contracts as ap
 ## Repository execution plan
 
 Follow the [Independent execution plan](docs/INDEPENDENT_EXECUTION_PLAN_2026-12-31.md) for phase-by-phase standalone development, prerequisites, exit criteria and Boss integration readiness.
+
+
+## Project-owned skill
+
+- [skills/multimodal-media-intelligence/SKILL.md](skills/multimodal-media-intelligence/SKILL.md) — PTS-aligned multimodal media intelligence skill.
+- [SkillManifest](skills/multimodal-media-intelligence/skill-manifest.json) — draft metadata; implementation/evaluation state remains documented/planned until tested.
+- Generic skill dependencies and cross-repository routing are documented in [the ecosystem skill matrix](https://github.com/Arhanpg/Skills.md-/blob/main/docs/ECOSYSTEM_SKILL_ROUTING_MATRIX_2026-12-31.md).
