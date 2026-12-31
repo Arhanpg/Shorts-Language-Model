@@ -57,3 +57,8 @@ Measure beat segmentation, timestamp accuracy, hook-pairwise preference versus b
 ## Status
 
 This is the proposed operating direction; it does not claim a trained model, labelled corpus or production script compiler already exists.
+
+
+## Independent phase execution
+
+The repository-specific implementation sequence, upstream/downstream dependencies, standalone release gate and Boss handoff criteria are maintained in [Independent Execution Plan](INDEPENDENT_EXECUTION_PLAN_2026-12-31.md). This plan supplements the existing architecture alignment and does not mark any phase complete.
