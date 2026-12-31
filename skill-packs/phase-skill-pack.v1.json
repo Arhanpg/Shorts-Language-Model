@@ -15,6 +15,13 @@
   },
   "skills": [
     {
+      "skill_id": "multimodal-media-intelligence",
+      "version_range": "^0.1.0",
+      "requirement": "REQUIRED",
+      "precedence": 120,
+      "reason": "The agent's canonical domain skill must be composed for its primary research/analysis workflow."
+    },
+    {
       "skill_id": "general.repository-onboarding",
       "version_range": "^0.1.0",
       "requirement": "REQUIRED",
@@ -98,5 +105,5 @@
   ],
   "capability_refs": [],
   "tool_allowlist": [],
-  "notes": "Additive phase overlay. These phase_ids are lifecycle overlays mapped by docs/SKILL_ADOPTION_AND_PHASE_EXTENSION_2026-12-31.md; they do not renumber or replace the repository's existing numbered roadmap. SkillManifest entries describe instructions, not callable services. Confirm skill versions, owner approvals and runtime availability before execution. Contract adoption and evaluation remain pending until repository-local conformance tests pass."
+  "notes": "Additive phase overlay. These phase_ids are lifecycle overlays mapped by docs/SKILL_ADOPTION_AND_PHASE_EXTENSION_2026-12-31.md; they do not renumber or replace the repository's existing numbered roadmap. SkillManifest entries describe instructions, not callable services. Confirm skill versions, owner approvals and runtime availability before execution. Contract adoption and evaluation remain pending until repository-local conformance tests pass. The pack explicitly includes the repository-owned domain SKILL.md entrypoint(s); this instruction composition does not certify tool, model, browser or runtime readiness."
 }
