@@ -1,0 +1,111 @@
+{
+  "schema_version": "1.0.0",
+  "skill_id": "multimodal-media-intelligence",
+  "skill_version": "0.1.0",
+  "display_name": "Multimodal Media Intelligence",
+  "description": "First-party instruction skill owned by Shorts-Language-Model.",
+  "owner_repository": "Arhanpg/Shorts-Language-Model",
+  "kind": "INSTRUCTION_ONLY",
+  "lifecycle_status": "DRAFT",
+  "implementation_status": "DOCUMENTED",
+  "evaluation_status": "PLANNED",
+  "entrypoint": {
+    "format": "AGENT_SKILL_MD",
+    "path": "skills/multimodal-media-intelligence/SKILL.md",
+    "uri": null
+  },
+  "activation": {
+    "triggers": [
+      "Extract timestamped ASR/OCR/audio/visual evidence from authorized media"
+    ],
+    "non_triggers": [
+      "Process or train on unlicensed third-party media"
+    ]
+  },
+  "dependencies": [
+    {
+      "skill_id": "data-ai.data-analysis",
+      "version_range": "*",
+      "required": true
+    },
+    {
+      "skill_id": "data-ai.ml-experimentation",
+      "version_range": "*",
+      "required": true
+    },
+    {
+      "skill_id": "testing.agent-skill-evaluation",
+      "version_range": "*",
+      "required": false
+    }
+  ],
+  "capability_refs": [],
+  "input_schema_uris": [],
+  "output_schema_uris": [],
+  "effect_policy": {
+    "risk_class": "HIGH",
+    "side_effects": [
+      "READ_ONLY",
+      "LOCAL_MUTATION"
+    ],
+    "auth_scopes": [],
+    "approval_required": true
+  },
+  "data_policy": {
+    "data_classes": [
+      "INTERNAL",
+      "CONFIDENTIAL",
+      "RESTRICTED"
+    ],
+    "rights_requirements": [
+      "Verify operation-specific rights for extraction, storage, model processing, training and publication"
+    ],
+    "retention_class": null,
+    "untrusted_inputs": true
+  },
+  "resource_requirements": {
+    "classes": [
+      "CPU",
+      "GPU",
+      "MEDIA"
+    ],
+    "max_concurrency": 1,
+    "estimated_memory_mb": null,
+    "estimated_vram_mb": null
+  },
+  "execution": {
+    "timeout_seconds": 1800,
+    "max_attempts": 1,
+    "idempotent": false,
+    "cancellation": "COOPERATIVE",
+    "budget_ref": null
+  },
+  "compatibility": {
+    "agent_runtimes": [
+      "Codex",
+      "Antigravity"
+    ],
+    "platforms": [
+      "Windows",
+      "Linux",
+      "macOS"
+    ],
+    "toolchain_constraints": []
+  },
+  "validation": {
+    "suite_path": null,
+    "evaluation_run_refs": [],
+    "release_thresholds": {},
+    "last_evaluated_at": null
+  },
+  "provenance": {
+    "source_kind": "FIRST_PARTY",
+    "source_repository": "Arhanpg/Shorts-Language-Model",
+    "source_commit": "ef0a7057114f2aa38ddc76f55ecdbe430982720d",
+    "upstream_uri": null,
+    "upstream_revision": null,
+    "license_spdx": null,
+    "license_status": "UNKNOWN",
+    "content_sha256": null
+  }
+}
