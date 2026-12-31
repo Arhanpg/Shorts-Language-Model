@@ -410,3 +410,11 @@ Follow the [Independent execution plan](docs/INDEPENDENT_EXECUTION_PLAN_2026-12-
 - [skills/multimodal-media-intelligence/SKILL.md](skills/multimodal-media-intelligence/SKILL.md) — PTS-aligned multimodal media intelligence skill.
 - [SkillManifest](skills/multimodal-media-intelligence/skill-manifest.json) — draft metadata; implementation/evaluation state remains documented/planned until tested.
 - Generic skill dependencies and cross-repository routing are documented in [the ecosystem skill matrix](https://github.com/Arhanpg/Skills.md-/blob/main/docs/ECOSYSTEM_SKILL_ROUTING_MATRIX_2026-12-31.md).
+
+
+## Skills and future phase architecture
+
+- [Repository phase SkillPack](skill-packs/phase-skill-pack.v1.json)
+- [Proposed append-only post-roadmap phases](docs/POST_ROADMAP_ARCHITECTURE_EXTENSIONS_2027.md)
+
+The SkillPack is a selection proposal, not proof of runtime installation or capability readiness. Preserve this repository's current architecture and phase numbering.
