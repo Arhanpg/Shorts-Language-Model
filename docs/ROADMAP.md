@@ -124,3 +124,27 @@ Baseline extraction should require no new API token. Optional services are limit
 - Authorized golden corpus quality/resource evaluations pass and are reproducible.
 - Boss receives a result manifest and references, not large media payloads in queue/event messages.
 - No training/conditioning/inference on media lacking exact operation permission.
+
+
+## Phase 10 — Multimodal SkillManifest and timeline SkillPacks
+
+**Status:** planned after existing P0–P2 and Boss Phase 9 gates.
+
+- Publish a SkillManifest for the media-intelligence skill with supported modalities, model/extractor versions, input rights, PTS requirements, resource budgets and evaluation status.
+- Compose packs for media preflight, P0 ASR/OCR/audio, P1 perception, dataset QA, frozen baselines and training; advanced GPU-heavy skills remain optional.
+- Reference data analysis, ML experimentation, LLM evaluation, RAG, performance and dependency-review skills only for relevant stages.
+- Separate each skill from the real extractor/worker capability.
+
+**Exit:** schemas and dependencies resolve and no pack assumes a model/CLI exists without live readiness.
+
+## Phase 11 — timeline and multimodal skill evaluation
+
+Add golden corpus and negative cases for PTS/timebase, VFR, semantic missingness, rights expiry, unsupported language, model absence, CPU/GPU misrouting, duplicate decode, hallucinated event and confidence thresholds. Track per-modality quality and resource cost.
+
+**Exit:** reproducible EvaluationRun reports exist for P0 baseline; P1/P2 remain non-routable until measured.
+
+## Phase 12 — Boss worker SkillPack and federated handoff
+
+Publish the supported media analysis pack and worker CapabilityManifest. Boss passes ArtifactRef + RightsEnvelope and receives versioned feature-bundle references, not raw large media in queue messages. Coordinate with VidTrace/BharatASR to avoid duplicate extraction.
+
+**Exit:** shared contract, golden-media, idempotency, cancellation, quota and rights tests pass.
