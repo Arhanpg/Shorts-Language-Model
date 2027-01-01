@@ -21,6 +21,10 @@ def test_ocr_prefers_gpu_by_default():
 
 
 def test_empty_vidtrace_result_falls_back_to_direct_whisper(monkeypatch, tmp_path: Path):
+    from shorts_intelligence.telemetry import asr as asr_module
+
+    # The fake CUDA engines must be reached without loading native GPU libraries.
+    monkeypatch.setattr(asr_module, "_load_nvidia_cuda_library", lambda _library: None)
     captured = {}
 
     class FakeWhisperTranscriber:
