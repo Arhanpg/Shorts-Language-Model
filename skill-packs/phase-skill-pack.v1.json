@@ -90,6 +90,41 @@
       "requirement": "RECOMMENDED",
       "precedence": 80,
       "reason": "Apply when the phase changes the related boundary or deliverable."
+    },
+    {
+      "skill_id": "ecc.pytorch-patterns",
+      "version_range": "0.1.0",
+      "requirement": "OPTIONAL",
+      "precedence": 60,
+      "reason": "Optional pinned ECC source guidance for research and multimodal media/model work. Check current data, model and repository requirements before adapting; reference grants no tools or permissions."
+    },
+    {
+      "skill_id": "ecc.mle-workflow",
+      "version_range": "0.1.0",
+      "requirement": "OPTIONAL",
+      "precedence": 60,
+      "reason": "Optional pinned ECC source guidance for research and multimodal media/model work. Check current data, model and repository requirements before adapting; reference grants no tools or permissions."
+    },
+    {
+      "skill_id": "ecc.benchmark-methodology",
+      "version_range": "0.1.0",
+      "requirement": "OPTIONAL",
+      "precedence": 60,
+      "reason": "Optional pinned ECC source guidance for research and multimodal media/model work. Check current data, model and repository requirements before adapting; reference grants no tools or permissions."
+    },
+    {
+      "skill_id": "ecc.video-editing",
+      "version_range": "0.1.0",
+      "requirement": "OPTIONAL",
+      "precedence": 60,
+      "reason": "Optional pinned ECC source guidance for research and multimodal media/model work. Check current data, model and repository requirements before adapting; reference grants no tools or permissions."
+    },
+    {
+      "skill_id": "ecc.remotion-video-creation",
+      "version_range": "0.1.0",
+      "requirement": "OPTIONAL",
+      "precedence": 60,
+      "reason": "Optional pinned ECC source guidance for research and multimodal media/model work. Check current data, model and repository requirements before adapting; reference grants no tools or permissions."
     }
   ],
   "conflict_policy": "BLOCK_AND_ESCALATE",
