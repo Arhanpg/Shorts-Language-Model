@@ -60,6 +60,10 @@ def test_cpu_thread_budget_is_applied_to_faster_whisper(monkeypatch, tmp_path):
 
 
 def test_required_cuda_does_not_fall_back_to_cpu_on_initialization(monkeypatch, tmp_path):
+    from shorts_intelligence.telemetry import asr as asr_module
+
+    # This test exercises the mocked model-init path, not Windows CUDA DLL deployment.
+    monkeypatch.setattr(asr_module, "_load_nvidia_cuda_library", lambda _library: None)
     construction_devices = []
 
     class FakeWhisperModel:
@@ -123,6 +127,7 @@ def test_persistent_asr_worker_reuses_one_model_without_importing_paddle_or_vidt
 
     from shorts_intelligence.telemetry import asr as asr_module
     from shorts_intelligence.telemetry.asr import _persistent_transcription_worker
+
 
     forbidden_imports = []
     dll_registration_calls = []
@@ -222,6 +227,9 @@ def test_persistent_asr_worker_reuses_one_model_without_importing_paddle_or_vidt
 def test_persistent_asr_does_not_fall_back_to_cpu_when_cuda_is_required(monkeypatch):
     from shorts_intelligence.telemetry import asr as asr_module
     from shorts_intelligence.telemetry.asr import _persistent_transcription_worker
+
+    # Exercise the persistent worker's mocked CUDA path without host CUDA DLLs.
+    monkeypatch.setattr(asr_module, "_load_nvidia_cuda_library", lambda _library: None)
 
     construction_devices = []
 

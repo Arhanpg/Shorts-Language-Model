@@ -1,4 +1,4 @@
-# ShortsLM Feature Bundle v3.0.0
+# ShortsLM Feature Bundle v3.0.1
 
 **Status:** Initial implementation contract. This is a P0 evidence pipeline, not a validated training dataset.
 
@@ -28,7 +28,7 @@ The legacy `analysis.transcript_segments`, `analysis.ocr_spans`, `analysis.audio
 4. If the first pass returns zero segments, retry once with `vad_filter=False`.
 5. Preserve per-segment `no_speech_prob`, `avg_logprob`, `compression_ratio`, temperature, language probability where available, word timing and the retry marker.
 
-A zero-segment result after retry is **not proof of silence**. It is marked for review; independent VAD or human validation must establish speech absence. Decoding flags and probabilities are review signals, not calibrated transcript correctness.
+A zero-segment result after retry is **not proof of silence**. It is marked for review; independent VAD or human validation must establish speech absence. Decoding flags and probabilities are review signals, not calibrated transcript correctness. Segments with video-level language probability below 0.60 receive `low_language_probability`; segments containing more than one detected Unicode script receive `mixed_script_segment`. Both are review hints, not proof of an incorrect transcript or code-switching.
 
 ## OCR behavior
 
@@ -46,7 +46,7 @@ Current visual telemetry remains sampled frames, OpenCV motion and candidate cut
 
 ## Semantic-model gates
 
-Person/pose, general action, objects/interactions, scene context, music/sound-event classification, text-speech relation and narrative-structure modules are marked `NOT_YET_PROCESSED` in v3.0.0. Speaker diarization and fine-grained dance labels are deferred P2 work. These fields are not populated with guesses.
+Person/pose, general action, objects/interactions, scene context, music/sound-event classification, text-speech relation and narrative-structure modules are marked `NOT_YET_PROCESSED` in v3.0.1. Speaker diarization and fine-grained dance labels are deferred P2 work. These fields are not populated with guesses.
 
 A model is activated only after exact checkpoint/code/weight license review, install/runtime benchmarking, a task-specific human-reviewed sample, class-wise quality/abstention rules, and evidence timestamps plus extractor/version provenance.
 
@@ -54,8 +54,10 @@ This follows the accepted Gemini reconciliation: a small local-first P0 stack fi
 
 ## Training safeguards
 
+Every v3.0.1 bundle includes an explicit `training_readiness` object. It remains `ready=false` and `status=NOT_READY` until item-level permission, human-reviewed labels, deduplication and leakage-safe splits are evidenced. The permission field only records the user's declaration; it is not a substitute for retained rights evidence.
+
 A feature extraction success does not imply a valid training example. Training datasets must require explicit item-level model-training permission, preserve source-native metrics, deduplicate and split by creator/time/audio-template as appropriate, and include human-reviewed labels. Do not treat raw views or likes as causal virality labels. Content understanding and engagement prediction remain separate tasks and datasets.
 
 ## Versioning and migration
 
-The Colab notebook reprocesses prior records whose nested bundle is missing or whose bundle version is not `3.0.0`, while leaving current v3 records reusable. Per-video JSON files are updated in the private feature repository; older Git history remains available.
+The Colab notebook reprocesses prior records whose nested bundle is missing or whose bundle version is not `3.0.1`, while leaving current v3.0.1 records reusable. Per-video JSON files are updated in the private feature repository; older Git history remains available.
