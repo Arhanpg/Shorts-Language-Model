@@ -128,8 +128,6 @@ def test_persistent_asr_worker_reuses_one_model_without_importing_paddle_or_vidt
     from shorts_intelligence.telemetry import asr as asr_module
     from shorts_intelligence.telemetry.asr import _persistent_transcription_worker
 
-    # Keep this fake-engine test independent of CUDA DLLs on the host runner.
-    monkeypatch.setattr(asr_module, "_load_nvidia_cuda_library", lambda _library: None)
 
     forbidden_imports = []
     dll_registration_calls = []
