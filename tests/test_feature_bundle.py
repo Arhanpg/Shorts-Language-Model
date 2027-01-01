@@ -56,3 +56,36 @@ def test_feature_bundle_separates_modalities_and_defers_semantic_models():
     assert bundle["training_readiness"]["model_training_permission"] == "NOT_PERMITTED_BY_DECLARATION"
     assert bundle["training_readiness"]["human_reviewed_labels"] == "NOT_PROVIDED"
     assert bundle["training_readiness"]["deduplication_and_leakage_safe_splits"] == "NOT_CREATED"
+
+
+def test_declared_training_permission_does_not_make_bundle_training_ready():
+    video = VideoMetadata(
+        file_name="permitted.mp4", sha256="b" * 64, file_size_bytes=100,
+        duration_seconds=2.0, width=100, height=100, fps=24, frame_count=48,
+        aspect_ratio="1:1",
+    )
+    bundle = build_feature_bundle(
+        video=video,
+        hook_window=HookWindow(
+            end_seconds=1, frame_count=1, cut_candidate_count=0, mean_motion_score=0
+        ),
+        frame_evidence=[],
+        cut_candidates=[],
+        motion=MotionSummary(
+            sample_count=0, mean_flow_magnitude=0, p95_flow_magnitude=0
+        ),
+        transcript_segments=[],
+        ocr_spans=[],
+        audio=AudioFeatures(analyzed=False),
+        stages={},
+        warnings=[],
+        rights={"basis": "creator_owned", "model_training_permitted": True},
+        config=AnalyzerConfig(),
+    )
+
+    assert bundle["provenance"]["rights_declaration"]["model_training_permitted"] is True
+    assert bundle["training_readiness"]["model_training_permission"] == "PERMITTED_BY_DECLARATION"
+    assert bundle["training_readiness"]["ready"] is False
+    assert bundle["training_readiness"]["status"] == "NOT_READY"
+    assert bundle["training_readiness"]["human_reviewed_labels"] == "NOT_PROVIDED"
+    assert bundle["training_readiness"]["deduplication_and_leakage_safe_splits"] == "NOT_CREATED"
