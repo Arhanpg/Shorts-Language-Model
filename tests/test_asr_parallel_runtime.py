@@ -230,6 +230,9 @@ def test_persistent_asr_does_not_fall_back_to_cpu_when_cuda_is_required(monkeypa
     from shorts_intelligence.telemetry import asr as asr_module
     from shorts_intelligence.telemetry.asr import _persistent_transcription_worker
 
+    # Exercise the persistent worker's mocked CUDA path without host CUDA DLLs.
+    monkeypatch.setattr(asr_module, "_load_nvidia_cuda_library", lambda _library: None)
+
     construction_devices = []
 
     class FakeWhisperModel:
