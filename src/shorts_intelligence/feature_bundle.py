@@ -31,6 +31,18 @@ def build_feature_bundle(
     frames = [_dump(item) for item in frame_evidence]
     cuts = [_dump(item) for item in cut_candidates]
     stage_items = {name: _dump(value) for name, value in stages.items()}
+    rights_items = _dump(rights) if rights is not None else None
+    declared_training_permission = (
+        rights_items.get("model_training_permitted")
+        if isinstance(rights_items, dict)
+        else getattr(rights, "model_training_permitted", None)
+    )
+    if rights is None:
+        training_permission = "UNKNOWN"
+    elif declared_training_permission is True:
+        training_permission = "PERMITTED_BY_DECLARATION"
+    else:
+        training_permission = "NOT_PERMITTED_BY_DECLARATION"
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for span in ocr_items:
         groups[span.get("track_id") or f"ocr_{span['frame_index']:05d}"].append(span)
@@ -153,15 +165,7 @@ def build_feature_bundle(
         "training_readiness": {
             "ready": False,
             "status": "NOT_READY",
-            "model_training_permission": (
-                "PERMITTED_BY_DECLARATION"
-                if rights is not None and bool(getattr(rights, "model_training_permitted", False))
-                else (
-                    "NOT_PERMITTED_BY_DECLARATION"
-                    if rights is not None
-                    else "UNKNOWN"
-                )
-            ),
+            "model_training_permission": training_permission,
             "human_reviewed_labels": "NOT_PROVIDED",
             "deduplication_and_leakage_safe_splits": "NOT_CREATED",
             "reason": (
@@ -172,7 +176,7 @@ def build_feature_bundle(
         },
         "provenance": {
             "pipeline": "ShortsLM Phase 1 evidence extraction", "bundle_version": BUNDLE_VERSION,
-            "rights_declaration": _dump(rights) if rights is not None else None,
+            "rights_declaration": rights_items,
             "config": {
                 "asr_model": getattr(config, "asr_model", None),
                 "asr_device_requested": getattr(config, "asr_device", None),
