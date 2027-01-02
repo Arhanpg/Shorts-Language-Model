@@ -83,3 +83,26 @@ MoneyPrinterTurbo shows a production chain that depends on scene-aligned scripts
 - **Phase 19:** Evaluate hook/scene relevance, transcript alignment, subtitle density, visual coverage and narrative structure with human-labelled slices.
 - **Phase 20:** Compare model-generated topic/format summaries with evidence-backed labels; calibrate confidence and disclose sampling bias.
 - **Phase 21:** Establish dataset refresh, deletion/retention, consent/rights audits, drift detection and repeatable benchmark reports.
+
+
+## Shorts-Language-Model phases 22–24 — speech, local model and evidence-control extensions
+
+### Phase 22 — Streaming audio and transcript-stage contract
+
+Normalize audio extraction, VAD/chunk boundaries, ASR model/provider, language detection, partial/final transcript segments, timestamps, confidence, source media hash and sample rate into stable events. Preserve the original source timeline and chunk offsets. Do not blindly remove repeated phrases: repetitions may be genuine speech, lyrics or chant structure. Keep model transcript separate from normalized/cleaned transcript and human corrections.
+
+**Reference:** central `data-ai.local-speech-pipeline-orchestration`, limited to VAD/STT/streaming event patterns. TTS/voice dialogue are not required for this analysis pipeline. Exit: chunk reassembly, duplicate/missing segment, language-switch and cancellation fixtures.
+
+### Phase 23 — Local multimodal model capacity and inference budgets
+
+For each ASR/OCR/vision/embedding model, record exact revision/quantization, runtime, context/frame policy, batch/concurrency, available RAM/VRAM, peak usage, load time, throughput, latency and hardware. Fit/throughput estimates must be marked as estimates and must not be mixed with measured benchmarks. Local-to-hosted fallback requires a visible route change and approved data disclosure; private or licensed media is not uploaded implicitly.
+
+**Reference:** central `data-ai.local-model-capacity-planning`. Exit: low-memory, GPU-unavailable, CPU fallback, batch-overflow and data-route approval tests.
+
+### Phase 24 — Permissioned source evidence and dataset provenance
+
+For each discovery observation preserve query/source strategy, URL/ID, publish time when supplied, observed-at time, region/language, adapter version, actual observed fields, request budget, stop reason, content hash, media rights basis and retention/deletion status. Distinguish public index discovery from platform metadata access and authorized media download. Stop on login challenges, verification, account restrictions, explicit blocks and rate limits. No account/proxy/user-agent/backend rotation to evade restrictions.
+
+**Reference:** central `market-research.permissioned-web-intelligence`. This is a read-only policy/evidence contract; it does not replace the project's current non-API acquisition architecture or grant permission to download, train, repost or publish media. Exit: denial/429/login, missing metrics, expired/deleted content, duplicate and deletion fixtures.
+
+Phases 22–24 are planned additions. Existing phases 16–21 and their evidence gates remain authoritative. No official platform API migration, external account login, bulk download expansion or new model/provider is enabled by this roadmap update.

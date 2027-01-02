@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
   "pack_id": "shorts-language-model.phase-skills",
-  "pack_version": "1.0.0",
+  "pack_version": "1.1.0",
   "display_name": "Shorts-Language-Model Phase Skill Pack",
   "owner_repository": "Arhanpg/Shorts-Language-Model",
   "activation": {
@@ -125,6 +125,27 @@
       "requirement": "OPTIONAL",
       "precedence": 60,
       "reason": "Optional pinned ECC source guidance for research and multimodal media/model work. Check current data, model and repository requirements before adapting; reference grants no tools or permissions."
+    },
+    {
+      "skill_id": "data-ai.local-speech-pipeline-orchestration",
+      "version_range": "^0.1.0",
+      "requirement": "RECOMMENDED",
+      "precedence": 80,
+      "reason": "Use for audio/VAD/ASR stage boundaries, streaming transcript events and cancellation; not as permission to upload media or add TTS."
+    },
+    {
+      "skill_id": "data-ai.local-model-capacity-planning",
+      "version_range": "^0.1.0",
+      "requirement": "RECOMMENDED",
+      "precedence": 80,
+      "reason": "Use when selecting/running local ASR, OCR, vision or embedding models; clearly label fit estimates versus measured runs."
+    },
+    {
+      "skill_id": "market-research.permissioned-web-intelligence",
+      "version_range": "^0.1.0",
+      "requirement": "RECOMMENDED",
+      "precedence": 80,
+      "reason": "Use for public web discovery evidence, platform denial states, source provenance, request budgets and retention; preserve the current non-API architecture."
     }
   ],
   "conflict_policy": "BLOCK_AND_ESCALATE",
